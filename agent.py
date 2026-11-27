@@ -1566,22 +1566,86 @@ def get_ambient_context() -> str:
 
 
 
+def _safe_eval_ast(node: "ast.AST") -> float | int:
+    """Safely evaluates a restricted mathematical AST without eval()."""
+    import ast
+    import math
+    import operator
+
+    bin_ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+    unary_ops = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+    }
+    safe_funcs = {
+        "abs": abs,
+        "round": round,
+        "pow": pow,
+        "sqrt": math.sqrt,
+        "sin": math.sin,
+        "cos": math.cos,
+        "tan": math.tan,
+        "asin": math.asin,
+        "acos": math.acos,
+        "atan": math.atan,
+        "log": math.log,
+        "log10": math.log10,
+        "log2": math.log2,
+        "exp": math.exp,
+        "floor": math.floor,
+        "ceil": math.ceil,
+        "radians": math.radians,
+        "degrees": math.degrees,
+        "factorial": math.factorial,
+    }
+    safe_consts = {"pi": math.pi, "e": math.e, "tau": math.tau}
+
+    if isinstance(node, ast.Expression):
+        return _safe_eval_ast(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in safe_consts:
+        return safe_consts[node.id]
+    if isinstance(node, ast.UnaryOp) and type(node.op) in unary_ops:
+        return unary_ops[type(node.op)](_safe_eval_ast(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in bin_ops:
+        left = _safe_eval_ast(node.left)
+        right = _safe_eval_ast(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 1000:
+            raise ValueError("Exponent too large")
+        return bin_ops[type(node.op)](left, right)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in safe_funcs:
+        if node.keywords:
+            raise ValueError("Keyword arguments are not supported")
+        args = [_safe_eval_ast(a) for a in node.args]
+        if node.func.id == "factorial" and args and args[0] > 1000:
+            raise ValueError("Factorial argument too large")
+        return safe_funcs[node.func.id](*args)
+    raise ValueError(f"Unsupported expression element: {type(node).__name__}")
+
+
 def calculate(expression: str) -> str:
     """Safely calculate any math expression, percentage, power, or square root (e.g. '450 * 1.15', '2^16', 'sqrt(144) + 25')."""
-    import math
+    import ast
+
     cleaned = expression.strip().replace("^", "**").replace("x", "*").replace("X", "*")
-    if re.search(r"[^0-9\+\-\*\/\%\.\(\)\s,\*eE]|__", cleaned):
-        allowed_names = {k: v for k, v in math.__dict__.items() if not k.startswith("__")}
-        try:
-            val = eval(cleaned, {"__builtins__": {}}, allowed_names)  # noqa: S307
-            return f"The result is {round(val, 4) if isinstance(val, float) else val}."
-        except Exception:
-            return f"Could not calculate expression: {expression}"
+    # Preserve 'exp' or 'max' if needed, though 'x' -> '*' is kept for '2 x 3' compatibility;
+    # restore 'e*p' if 'exp' was mangled.
+    cleaned = re.sub(r"\be\*p\b", "exp", cleaned)
     try:
-        val = eval(cleaned, {"__builtins__": {}}, {})  # noqa: S307
+        tree = ast.parse(cleaned, mode="eval")
+        val = _safe_eval_ast(tree)
         return f"The result is {round(val, 4) if isinstance(val, float) else val}."
     except Exception as exc:
-        return f"Calculation error: {exc}"
+        return f"Could not calculate expression '{expression}': {exc}"
 
 
 def get_detailed_system_info() -> str:
@@ -1848,16 +1912,29 @@ def download_file_from_web(url: str, filename: str = "", destination_folder: str
     import urllib.parse
     import urllib.request
     try:
-        parsed = urllib.parse.urlparse(url)
+        parsed = urllib.parse.urlparse(url.strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return f"Failed to download file: unsupported or invalid URL scheme '{parsed.scheme}'."
+
         auto_name = os.path.basename(parsed.path) or "downloaded_file"
-        dest_name = filename or auto_name
-        dest_folder = destination_folder or os.path.expanduser("~/Downloads")
+        raw_name = filename.strip() if filename else auto_name
+        dest_name = os.path.basename(raw_name) or "downloaded_file"
+        dest_folder = os.path.abspath(destination_folder) if destination_folder else os.path.expanduser("~/Downloads")
         os.makedirs(dest_folder, exist_ok=True)
         target_path = os.path.join(dest_folder, dest_name)
 
+        max_bytes = 100 * 1024 * 1024  # 100 MB safety cap
+        downloaded = 0
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as resp, open(target_path, "wb") as f:
-            f.write(resp.read())
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if downloaded > max_bytes:
+                    raise ValueError("File exceeds 100 MB download limit")
+                f.write(chunk)
         size_kb = round(os.path.getsize(target_path) / 1024, 1)
         return f"Sir Abdullah, downloaded '{dest_name}' ({size_kb} KB) to {dest_folder}."
     except Exception as exc:
@@ -2376,10 +2453,18 @@ class JarvisAgent:
         self.model_name = model or config.JARVIS_GEMINI_MODEL or "gemini-2.5-flash"
         self._client = genai.Client(api_key=self.api_key)
         self._chat = None
+        self._chat_lock = threading.Lock()
         self._init_chat()
 
-    def _init_chat(self, model: str = None) -> None:
+    def _init_chat(self, model: str = None, preserve_history: bool = False) -> None:
         target_model = model or self.model_name
+        history = None
+        if preserve_history and self._chat is not None and hasattr(self._chat, "get_history"):
+            try:
+                history = self._chat.get_history()
+            except Exception:
+                history = None
+
         extra_kwargs = {}
         if "2.5-flash" in target_model:
             extra_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
@@ -2390,15 +2475,16 @@ class JarvisAgent:
             temperature=0.2,
             **extra_kwargs,
         )
-        self._chat = self._client.chats.create(
-            model=target_model,
-            config=chat_config,
-        )
+        create_kwargs: dict[str, Any] = {"model": target_model, "config": chat_config}
+        if history:
+            create_kwargs["history"] = history
+        self._chat = self._client.chats.create(**create_kwargs)
         self.model_name = target_model
 
     def reset_chat(self) -> None:
         """Clears the multi-turn chat history."""
-        self._init_chat()
+        with self._chat_lock:
+            self._init_chat(preserve_history=False)
 
     def chat(self, user_message: str) -> str:
         """Sends a message to the agent, automatically invokes any needed tools,
@@ -2413,59 +2499,64 @@ class JarvisAgent:
         if fast_reply:
             return fast_reply
 
-        if self._chat is None:
-            self._init_chat()
-
-        models_to_try = [self.model_name] + [m for m in FALLBACK_MODELS if m != self.model_name]
-        last_error = None
-
         import concurrent.futures
 
-        for candidate_model in models_to_try:
-            try:
-                if self.model_name != candidate_model:
-                    logger.info("Switching to fallback model: %s", candidate_model)
-                    self._init_chat(model=candidate_model)
+        with self._chat_lock:
+            if self._chat is None:
+                self._init_chat()
 
-                agent_timeout = float(os.getenv("JARVIS_AGENT_TIMEOUT", "25.0"))
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(self._chat.send_message, text)
+            models_to_try = [self.model_name] + [m for m in FALLBACK_MODELS if m != self.model_name]
+            last_error = None
+
+            for candidate_model in models_to_try:
+                try:
+                    if self.model_name != candidate_model:
+                        logger.info("Switching to fallback model: %s", candidate_model)
+                        self._init_chat(model=candidate_model, preserve_history=True)
+
+                    agent_timeout = float(os.getenv("JARVIS_AGENT_TIMEOUT", "25.0"))
+                    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
                     try:
-                        response = future.result(timeout=agent_timeout)
-                    except concurrent.futures.TimeoutError:
-                        logger.warning(
-                            "Model %s request timed out after %ds; attempting fallback...",
-                            candidate_model,
-                            int(agent_timeout),
-                        )
-                        continue
+                        future = executor.submit(self._chat.send_message, text)
+                        try:
+                            response = future.result(timeout=agent_timeout)
+                        except concurrent.futures.TimeoutError:
+                            logger.warning(
+                                "Model %s request timed out after %ds; attempting fallback...",
+                                candidate_model,
+                                int(agent_timeout),
+                            )
+                            last_error = TimeoutError(f"{candidate_model} timed out after {agent_timeout}s")
+                            continue
+                    finally:
+                        executor.shutdown(wait=False, cancel_futures=True)
 
-                reply = (response.text or "").strip()
-                if not reply:
-                    return "Action completed, sir."
+                    reply = (response.text or "").strip()
+                    if not reply:
+                        return "Action completed, sir."
 
-                # Clean markdown characters for crystal-clear voice synthesis
-                clean_reply = re.sub(r"[\*#`_]", "", reply).strip()
+                    # Clean markdown characters for crystal-clear voice synthesis
+                    clean_reply = re.sub(r"[\*#`_]", "", reply).strip()
 
-                # Enforce concise spoken brevity: keep to 1-2 sentences unless in-depth analysis was requested
-                detailed_keys = ("explain in detail", "elaborate", "long answer", "essay", "in depth", "thoroughly")
-                if not any(k in text.lower() for k in detailed_keys):
-                    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean_reply) if s.strip()]
-                    if len(sentences) > 2:
-                        clean_reply = " ".join(sentences[:2])
+                    # Enforce concise spoken brevity: keep to 1-2 sentences unless in-depth analysis was requested
+                    detailed_keys = ("explain in detail", "elaborate", "long answer", "essay", "in depth", "thoroughly")
+                    if not any(k in text.lower() for k in detailed_keys):
+                        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean_reply) if s.strip()]
+                        if len(sentences) > 2:
+                            clean_reply = " ".join(sentences[:2])
 
-                return clean_reply
-            except Exception as exc:
-                err_str = str(exc)
-                last_error = exc
-                logger.warning(
-                    "Model %s encountered error (%s); trying next available fallback model...",
-                    candidate_model,
-                    err_str[:120],
-                )
-                continue
+                    return clean_reply
+                except Exception as exc:
+                    err_str = str(exc)
+                    last_error = exc
+                    logger.warning(
+                        "Model %s encountered error (%s); trying next available fallback model...",
+                        candidate_model,
+                        err_str[:120],
+                    )
+                    continue
 
-        return f"Negative, sir. All available models hit quota or error: {last_error}"
+            return f"Negative, sir. All available models hit quota or error: {last_error}"
 
 
 _agent_instance = None

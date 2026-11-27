@@ -15,11 +15,16 @@ from __future__ import annotations
 
 import functools
 import http.server
+import json
+import logging
+import os
 import threading
 from pathlib import Path
 from typing import Literal, Optional
 
 import webview
+
+logger = logging.getLogger("jarvis.ui")
 
 State = Literal["booting", "idle", "listening", "thinking", "speaking", "error"]
 
@@ -134,12 +139,13 @@ class _Api:
             disk_free_gb = 0.0
             disk_total_gb = 0.0
             try:
-                disk = psutil.disk_usage("C:\\")
+                sys_drive = os.getenv("SystemDrive", "C:") + "\\"
+                disk = psutil.disk_usage(sys_drive)
                 disk_percent = round(disk.percent, 1)
                 disk_free_gb = round(disk.free / (1024**3), 1)
                 disk_total_gb = round(disk.total / (1024**3), 1)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Telemetry disk check failed: %s", exc)
 
             mem_used_gb = 0.0
             mem_total_gb = 0.0
@@ -215,29 +221,28 @@ class _Api:
             if not clean_text:
                 return {"success": False, "message": "Empty message"}
 
-            escaped_prompt = clean_text.replace("\\", "\\\\").replace("'", "\\'")
-            self._window.evaluate_js(f"addMessage('you', '{escaped_prompt}', 'positive')")
+            self._window.evaluate_js(f"addMessage('you', {json.dumps(clean_text)}, 'positive')")
             self._window.evaluate_js("setState('thinking')")
             
             reply = send_to_jarvis(clean_text)
             tone = classify_reply(reply or "")
-            escaped_reply = (reply or "").replace("\\", "\\\\").replace("'", "\\'").replace("\n", "<br>")
+            html_reply = (reply or "").replace("\n", "<br>")
 
             displayed = False
             def on_speech_start() -> None:
                 nonlocal displayed
                 if not displayed:
-                    self._window.evaluate_js(f"addMessage('jarvis', '{escaped_reply}', '{tone}')")
+                    self._window.evaluate_js(f"addMessage('jarvis', {json.dumps(html_reply)}, {json.dumps(tone)})")
                     self._window.evaluate_js("setState('speaking')")
                     displayed = True
 
             try:
                 Speaker().say(reply, on_start=on_speech_start)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("HUD Speaker error: %s", exc)
 
             if not displayed:
-                self._window.evaluate_js(f"addMessage('jarvis', '{escaped_reply}', '{tone}')")
+                self._window.evaluate_js(f"addMessage('jarvis', {json.dumps(html_reply)}, {json.dumps(tone)})")
 
             self._window.evaluate_js("setState('idle')")
             return {"success": True, "reply": reply}
@@ -277,7 +282,7 @@ class JarvisWindow:
             min_size=(460, 580),
             frameless=True,
             easy_drag=True,
-            on_top=False,
+            on_top=True,
             shadow=True,
             background_color="#04060a",
         )
@@ -286,6 +291,8 @@ class JarvisWindow:
         self._pending_confirmations: dict[str, dict] = {}
         self._confirmation_lock = threading.Lock()
         self.current_state: State = "booting"
+        self._bridge_ready = threading.Event()
+        self._pending_messages: list[tuple[str, str, str]] = []
 
         api = _Api(self._window, self.muted, self)
         self._window.expose(
@@ -313,7 +320,11 @@ class JarvisWindow:
     def start(self, target, args: tuple = ()) -> None:
         """Blocks the calling (main) thread running the native GUI loop;
         `target` runs on a background thread once the window is ready."""
-        webview.start(target, args, gui="edgechromium")
+        def _boot_and_run(*inner_args) -> None:
+            threading.Thread(target=self._wait_and_sync_bridge, daemon=True).start()
+            target(*inner_args)
+
+        webview.start(_boot_and_run, args, gui="edgechromium")
 
     def close(self) -> None:
         global _active_window_instance
@@ -333,13 +344,13 @@ class JarvisWindow:
         timeout_seconds: int = 20,
     ) -> None:
         try:
-            escaped_cmd = command.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
-            escaped_reason = reason.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+            cmd_clean = command.replace("\n", " ")
+            reason_clean = reason.replace("\n", " ")
             self._window.evaluate_js(
-                f"showConfirmation('{req_id}', '{escaped_cmd}', '{shell}', '{risk_level}', '{escaped_reason}', {timeout_seconds})"
+                f"showConfirmation({json.dumps(req_id)}, {json.dumps(cmd_clean)}, {json.dumps(shell)}, {json.dumps(risk_level)}, {json.dumps(reason_clean)}, {int(timeout_seconds)})"
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("show_confirmation JS call failed: %s", exc)
 
     def hide_confirmation(self) -> None:
         try:
@@ -358,15 +369,16 @@ class JarvisWindow:
 
     def resolve_active_confirmation(self, approved: bool) -> bool:
         """Resolves whatever confirmation is currently pending (e.g. triggered via voice recognition)."""
+        resolved = False
         with self._confirmation_lock:
-            if not self._pending_confirmations:
-                return False
-            for req_id, info in list(self._pending_confirmations.items()):
+            for _req_id, info in list(self._pending_confirmations.items()):
                 info["approved"] = approved
                 info["event"].set()
-                self.hide_confirmation()
-                return True
-        return False
+                resolved = True
+                break
+        if resolved:
+            self.hide_confirmation()
+        return resolved
 
     def has_pending_confirmation(self) -> bool:
         with self._confirmation_lock:
@@ -408,16 +420,49 @@ class JarvisWindow:
                 self._pending_confirmations.pop(req_id, None)
 
 
+    def _wait_and_sync_bridge(self) -> None:
+        """Waits for React's useBridge() to mount, ensures window visibility, and replays queued state."""
+        import time
+        time.sleep(1.0)
+        for _ in range(150):
+            try:
+                if self._window.evaluate_js("typeof window.setState === 'function'"):
+                    break
+            except Exception:
+                pass
+            time.sleep(0.1)
+
+        try:
+            self._window.restore()
+            self._window.show()
+            self._window.focus()
+            import ctypes
+            hwnd = ctypes.windll.user32.FindWindowW(None, "JARVIS")
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0040 | 0x0001 | 0x0002)  # HWND_TOPMOST | SWP_SHOWWINDOW | NOMOVE | NOSIZE
+                ctypes.windll.user32.BringWindowToTop(hwnd)
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception as exc:
+            logger.debug("Window show/focus failed: %s", exc)
+
+        self._bridge_ready.set()
+        self.set_state(self.current_state)
+        pending = list(self._pending_messages)
+        self._pending_messages.clear()
+        for who, text, tone in pending:
+            self.add_message(who, text, tone)  # type: ignore[arg-type]
+
     def set_state(self, state: State) -> None:
         self.current_state = state
         try:
-            self._window.evaluate_js(f"setState('{state}')")
+            self._window.evaluate_js(f"if (window.setState) window.setState({json.dumps(state)})")
         except Exception:
             pass
 
     def set_level(self, level: float) -> None:
         try:
-            self._window.evaluate_js(f"setLevel({level})")
+            self._window.evaluate_js(f"if (window.setLevel) window.setLevel({level})")
         except Exception:
             pass
 
@@ -427,11 +472,16 @@ class JarvisWindow:
         text: str,
         tone: Literal["positive", "negative"] = "positive",
     ) -> None:
+        if not self._bridge_ready.is_set():
+            self._pending_messages.append((who, text, tone))
+            return
         try:
-            escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "<br>")
-            self._window.evaluate_js(f"addMessage('{who}', '{escaped}', '{tone}')")
-        except Exception:
-            pass
+            html_text = text.replace("\n", "<br>")
+            self._window.evaluate_js(
+                f"if (window.addMessage) window.addMessage({json.dumps(who)}, {json.dumps(html_text)}, {json.dumps(tone)})"
+            )
+        except Exception as exc:
+            logger.debug("add_message JS call failed: %s", exc)
 
     def clear_log(self) -> None:
         try:

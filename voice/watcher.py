@@ -8,6 +8,7 @@ with intelligent cooldowns and zero-latency debouncing.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import Callable, List, Optional
 
 import psutil
 
+from actions.context import should_suppress_alert
 from voice import config
 
 logger = logging.getLogger("jarvis.watcher")
@@ -74,10 +76,11 @@ class SystemWatcher:
         except Exception as exc:
             logger.debug("Failed to read memory metrics: %s", exc)
 
-        # 2. Disk Space Depletion Check (Primary C: drive)
+        # 2. Disk Space Depletion Check (Primary system drive)
         disk_min_gb = getattr(config, "WATCHER_DISK_MIN_GB", 10.0)
         try:
-            disk = psutil.disk_usage("C:\\")
+            sys_drive = os.getenv("SystemDrive", "C:") + "\\"
+            disk = psutil.disk_usage(sys_drive)
             free_gb = disk.free / (1024**3)
             if free_gb <= disk_min_gb:
                 last_time = self._last_alert_time.get("DISK", 0.0)
@@ -145,7 +148,7 @@ class SystemWatcher:
         except Exception as exc:
             logger.debug("Failed to read battery metrics: %s", exc)
 
-        return alerts
+        return [a for a in alerts if not should_suppress_alert(a.severity)]
 
     def start(self) -> "SystemWatcher":
         """Starts the watcher daemon thread."""

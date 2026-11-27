@@ -209,8 +209,11 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
     sfx = get_sfx()
     try:
         window.set_state("thinking")
-        print("Loading speech recognition model (first run downloads it)...")
-        transcriber = Transcriber()
+        live_enabled = getattr(config, "LIVE_API_ENABLED", True)
+        transcriber: Transcriber | None = None
+        if not live_enabled:
+            print("Loading speech recognition model (first run downloads it)...")
+            transcriber = Transcriber()
         speaker = Speaker()
         wake_word = WakeWordListener(stop_event=stop_event, pause_event=window.muted)
 
@@ -226,17 +229,18 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
             print(f"\n[Proactive Alert] {alert.title}: {alert.message}")
             sfx.play_negative()
             window.add_message("jarvis", alert.spoken_text, "negative")
-            if getattr(window, "current_state", "idle") in ("idle", "listening"):
+            if getattr(window, "current_state", "idle") == "idle":
                 _speak_with_barge_in(alert.spoken_text, window, speaker)
                 window.set_state("idle")
 
         watcher = SystemWatcher(on_alert=_on_system_alert).start()
 
         print('Ready. Say "Hey Jarvis" to talk to Jarvis. Close the orb window to quit.')
-        if getattr(config, "SFX_REPLY_ENABLED", False):
+        if getattr(config, "SFX_REPLY_ENABLED", False) or live_enabled:
             sfx.play_positive()
         window.add_message("jarvis", _GREETING)
-        _speak_with_barge_in(_GREETING, window, speaker)
+        if not live_enabled:
+            _speak_with_barge_in(_GREETING, window, speaker)
         window.set_state("idle")
 
         while True:
@@ -246,6 +250,25 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
             wake_word.listen()
             sfx.play_wake()
             print('\n[Awake] "Hey Jarvis" detected! Entering active conversation mode...')
+
+            # 1b. REAL-TIME GEMINI LIVE API SESSION (zero-latency bidirectional audio)
+            if live_enabled:
+                from voice.live_session import run_live_session
+                outcome = run_live_session(window, stop_event)
+                if outcome == "terminate":
+                    sfx.play_shutdown()
+                    farewell = "Positive sir, terminating all processes and shutting down. Goodbye, Sir Abdullah."
+                    print(f"Jarvis: {farewell}")
+                    window.add_message("jarvis", farewell, "positive")
+                    stop_event.set()
+                    window.close()
+                    raise StopRequested
+                if outcome == "standby":
+                    continue
+                # outcome == "fallback": initialize local transcriber if needed and continue below
+                if transcriber is None:
+                    print("Loading fallback speech recognition model...")
+                    transcriber = Transcriber()
 
             # 2. Check if user already spoke a command right after "Hey Jarvis"
             window.set_state("listening")
@@ -352,8 +375,6 @@ def main() -> None:
         window.start(_voice_loop, args=(window, stop_event))
     finally:
         stop_event.set()
-        import os
-        os._exit(0)
 
 
 if __name__ == "__main__":

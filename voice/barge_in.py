@@ -6,6 +6,7 @@ cutting off speech playback and returning to listening mode.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Callable, Optional
@@ -14,6 +15,8 @@ import sounddevice as sd
 
 from voice import config
 from voice.audio import calc_rms, get_ambient_threshold, open_input_stream
+
+logger = logging.getLogger("jarvis.barge_in")
 
 
 class BargeInMonitor:
@@ -104,4 +107,4 @@ class BargeInMonitor:
                         consecutive_loud = 0
         except Exception as exc:
             # Mic might be temporarily busy or unreadable; log and exit monitor cleanly
-            pass
+            logger.debug("Barge-in monitor exited: %s", exc)

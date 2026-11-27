@@ -29,7 +29,7 @@ DEFAULT_WORKFLOWS: dict[str, dict[str, Any]] = {
             {"action": "media", "operation": "play_pause"},
             {"action": "system", "operation": "set_volume", "level": 0},
             {"action": "system", "operation": "minimize_all"},
-            {"action": "system", "operation": "set_brightness", "level": 10},
+            {"action": "system", "operation": "screen_brightness", "level": 10},
         ],
     },
     "meeting_mode": {
@@ -44,14 +44,14 @@ DEFAULT_WORKFLOWS: dict[str, dict[str, Any]] = {
         "description": "Boost master volume and maximize screen brightness for gaming.",
         "steps": [
             {"action": "system", "operation": "set_volume", "level": 70},
-            {"action": "system", "operation": "set_brightness", "level": 100},
+            {"action": "system", "operation": "screen_brightness", "level": 100},
         ],
     },
     "morning_briefing": {
         "description": "Set comfortable volume, fetch tech news, and check system status.",
         "steps": [
             {"action": "system", "operation": "set_volume", "level": 50},
-            {"action": "get_news", "category": "technology"},
+            {"action": "get_news", "topic": "technology"},
             {"action": "system", "operation": "status"},
         ],
     },

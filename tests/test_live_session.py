@@ -1,0 +1,55 @@
+"""Tests for voice/live_session.py Gemini Live API integration."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from voice import live_session
+
+
+def test_build_live_config_includes_tools_and_audio() -> None:
+    cfg = live_session.build_live_config()
+    assert "AUDIO" in (cfg.response_modalities or [])
+    assert cfg.tools
+    assert cfg.input_audio_transcription is not None
+    assert cfg.output_audio_transcription is not None
+    assert cfg.realtime_input_config is not None
+
+
+def test_build_tool_map_contains_core_tools() -> None:
+    tools = live_session.build_tool_map()
+    assert "open_app" in tools
+    assert "execute_windows_command" in tools
+    assert "calculate" in tools
+
+
+def test_live_session_executes_tool_call() -> None:
+    window = MagicMock()
+    stop_event = threading.Event()
+    sess = live_session.LiveVoiceSession(window, stop_event)
+
+    fake_session = MagicMock()
+    fake_session.send_tool_response = AsyncMock()
+    fake_call = SimpleNamespace(
+        function_calls=[
+            SimpleNamespace(id="call-1", name="calculate", args={"expression": "6 * 7"})
+        ]
+    )
+
+    asyncio.run(sess._execute_tool_call(fake_session, fake_call))
+    fake_session.send_tool_response.assert_awaited_once()
+    sent = fake_session.send_tool_response.call_args.kwargs["function_responses"]
+    assert len(sent) == 1
+    assert sent[0].name == "calculate"
+    assert "42" in sent[0].response["result"]
+
+
+def test_live_session_falls_back_without_api_key(monkeypatch) -> None:
+    monkeypatch.setattr(live_session.config, "GEMINI_API_KEY", "")
+    window = MagicMock()
+    stop_event = threading.Event()
+    outcome = live_session.run_live_session(window, stop_event)
+    assert outcome == "fallback"

@@ -40,8 +40,8 @@ def get_idle_seconds() -> float:
         lii = _LASTINPUTINFO()
         lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
         if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-            millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
-            return max(0.0, float(millis) / 1000.0)
+            millis = (ctypes.windll.kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF
+            return float(millis) / 1000.0
     except Exception as exc:
         logger.debug("Failed to query GetLastInputInfo: %s", exc)
     return 0.0

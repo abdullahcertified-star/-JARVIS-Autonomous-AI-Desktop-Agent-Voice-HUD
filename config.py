@@ -21,9 +21,10 @@ LOG_FILE: Path = LOGS_DIR / "jarvis.log"
 
 SCREENSHOTS_DIR: Path = BASE_DIR / "screenshots"
 
-HOST: str = os.getenv("JARVIS_HOST", "0.0.0.0")
+HOST: str = os.getenv("JARVIS_HOST", "127.0.0.1")
 PORT: int = int(os.getenv("JARVIS_PORT", "5000"))
-DEBUG: bool = os.getenv("JARVIS_DEBUG", "true").lower() in {"1", "true", "yes"}
+DEBUG: bool = os.getenv("JARVIS_DEBUG", "false").lower() in {"1", "true", "yes"}
+API_TOKEN: str = os.getenv("JARVIS_API_TOKEN", "")
 
 # Minimum RapidFuzz similarity score (0-100) for an app search match to be accepted.
 APP_SEARCH_CUTOFF: int = int(os.getenv("JARVIS_APP_SEARCH_CUTOFF", "85"))

@@ -106,9 +106,9 @@ class SafetyEngine:
                 is_safe_to_execute=False,
             )
 
-        # Check for multi-command injection patterns (&&, ;, ||) that chain execution
+        # Check for multi-command injection patterns (&, &&, ;, ||, backticks, $(), newlines)
         # Allow safe piping | only when feeding into recognized filter utilities
-        if re.search(r"(&&|\|\||;)", cmd):
+        if re.search(r"(&&|\|\||;|&|`|\$\(|\r|\n)", cmd):
             # Check if this is a benign conditional or an injection attempt
             return SafetyReport(
                 command=cmd,

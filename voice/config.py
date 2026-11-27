@@ -40,6 +40,11 @@ GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 GEMINI_TTS_MODEL: str = os.getenv("GEMINI_TTS_MODEL", "edge-tts")
 GEMINI_TTS_VOICE: str = os.getenv("GEMINI_TTS_VOICE", "Algenib")
 
+# Gemini Live API (Real-Time Bidirectional Audio WebSocket)
+LIVE_API_ENABLED: bool = os.getenv("JARVIS_LIVE_API_ENABLED", "true").lower() in ("true", "1", "yes")
+LIVE_API_MODEL: str = os.getenv("JARVIS_LIVE_API_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025")
+LIVE_API_VOICE: str = os.getenv("JARVIS_LIVE_API_VOICE", "Charon")
+
 # Edge Neural TTS settings (deep cinematic movie/anime human voice)
 EDGE_VOICE: str = os.getenv("JARVIS_EDGE_VOICE", "en-US-ChristopherNeural")
 EDGE_PITCH: str = os.getenv("JARVIS_EDGE_PITCH", "-4Hz")

@@ -7,9 +7,11 @@ lives in dispatcher.py + actions/*.
 
 from __future__ import annotations
 
+import hmac
 import sys
-
 from pathlib import Path
+from urllib.parse import urlparse
+
 from flask import Flask, jsonify, request, send_file, send_from_directory
 
 import config
@@ -52,6 +54,23 @@ def create_app() -> Flask:
 
     index = get_index()
     _print_banner(index)
+
+    @app.before_request
+    def _security_guard():
+        if request.path in ("/execute", "/chat", "/chat/reset"):
+            origin = request.headers.get("Origin")
+            if origin:
+                host = urlparse(origin).hostname
+                if host not in ("127.0.0.1", "localhost", "::1"):
+                    return jsonify({"success": False, "message": "Forbidden cross-origin request"}), 403
+
+            expected_token = getattr(config, "API_TOKEN", "")
+            if expected_token:
+                auth_header = request.headers.get("Authorization", "")
+                bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+                provided = bearer or request.headers.get("X-API-Key", "")
+                if not provided or not hmac.compare_digest(provided, expected_token):
+                    return jsonify({"success": False, "message": "Unauthorized"}), 401
 
     @app.route("/execute", methods=["POST"])
     def execute():

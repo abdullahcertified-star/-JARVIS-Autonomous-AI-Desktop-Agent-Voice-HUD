@@ -223,9 +223,11 @@ def _wifi_info(_data: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def _ping(data: dict[str, Any]) -> dict[str, Any]:
-    host = data.get("host") or data.get("target") or "8.8.8.8"
+    host = str(data.get("host") or data.get("target") or "8.8.8.8").strip()
+    if not host or host.startswith("-") or not re.match(r"^[a-zA-Z0-9.\-:]+$", host):
+        return fail(f"Invalid ping host: '{host}'")
     try:
-        res = subprocess.run(["ping", "-n", "2", "-w", "1000", str(host)], capture_output=True, text=True, timeout=4)
+        res = subprocess.run(["ping", "-n", "2", "-w", "1000", host], capture_output=True, text=True, timeout=4)
         if res.returncode == 0:
             time_m = re.search(r"Average\s*=\s*(\d+ms)", res.stdout)
             avg = time_m.group(1) if time_m else "OK"
@@ -233,6 +235,14 @@ def _ping(data: dict[str, Any]) -> dict[str, Any]:
         return fail(f"Ping to {host} failed (host unreachable)")
     except Exception as exc:
         return fail(f"Ping error: {exc}")
+
+
+def _minimize_all(_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        kb.send("win+m")
+        return ok("Minimized all windows")
+    except Exception as exc:
+        return fail(f"Failed to minimize windows: {exc}")
 
 
 _OPERATIONS = {
@@ -250,6 +260,8 @@ _OPERATIONS = {
     "close_app": _close_app,
     "list_processes": _list_processes,
     "screen_brightness": _screen_brightness,
+    "set_brightness": _screen_brightness,
+    "minimize_all": _minimize_all,
     "wifi_info": _wifi_info,
     "ping": _ping,
 }
