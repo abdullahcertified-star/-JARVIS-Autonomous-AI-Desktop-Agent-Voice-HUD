@@ -51,6 +51,7 @@ _LIVE_ADDENDUM = (
     "- You are in a live bidirectional voice conversation with Sir Abdullah.\n"
     "- Respond in the same language he speaks (English, Urdu, or Hinglish/Roman Urdu).\n"
     "- Keep responses ultra-crisp (1-2 sentences) so conversation flows naturally.\n"
+    "- When asked about specific facts, numbers, or topics (e.g. Cicada 3301, current events), answer accurately using your knowledge or search_web_summary.\n"
 )
 
 SessionOutcome = Literal["standby", "terminate", "fallback"]
@@ -166,7 +167,7 @@ class LiveVoiceSession:
 
         def _read_stream() -> None:
             ambient = get_ambient_threshold()
-            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 3.0)), 1200.0)
+            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 3.0)), 450.0)
             barge_hits = 0
 
             with open_input_stream(_MIC_CHUNK_SAMPLES) as stream:
@@ -179,8 +180,8 @@ class LiveVoiceSession:
                     if muted_event is not None and muted_event.is_set():
                         continue
 
-                    # Echo gate: while Jarvis is speaking, suppress speaker-to-mic echo
-                    # unless the user speaks loudly enough for deliberate barge-in.
+                    # Echo gate: while Jarvis is speaking, suppress low-level speaker echo
+                    # while allowing normal-volume user barge-in (>= 450 RMS / 3x ambient).
                     is_jarvis_speaking = time.monotonic() < self._speaking_until or not self._playback_q.empty()
                     if is_jarvis_speaking:
                         if rms >= barge_thresh:
@@ -189,6 +190,10 @@ class LiveVoiceSession:
                             barge_hits = 0
                         if barge_hits < 2:
                             continue
+                        # Instant local barge-in: clear playback buffer immediately
+                        _drain_queue(self._playback_q)
+                        self._speaking_until = 0.0
+                        self.window.set_state("listening")
                     else:
                         barge_hits = 0
 

@@ -202,42 +202,48 @@ JARVIS includes a floating desktop HUD featuring a Next.js/Three.js interactive 
 
 ---
 
+### Multimodal HCI & Vision System (`vision_cam/`)
+- **Gemini Live API Real-Time Voice**: Bidirectional WebSocket PCM audio streaming (`voice/live_session.py`) with 500ms server-side VAD, native tool calling across all 58 tools, and echo-gated <50ms barge-in interruption (with automatic fallback to local Whisper + Edge-TTS).
+- **Phone Camera & Webcam Support (`vision_cam/capture.py`, `vision_cam/camera_probe.py`)**: Works with local webcams or Android phones over USB Debugging (`adb forward tcp:4747 tcp:4747` via DroidCam), featuring horizontal mirror view and studio brightness/sharpening enhancement.
+- **Hand Gestures, Movements & Pointing Ray (`vision_cam/gestures.py`)**: MediaPipe `HandLandmarker` (up to 2 hands) recognizing `OPEN_PALM`, `FIST`, `POINTING` (with ray + target reticle), `PINCH`, `OK`, `THUMBS_UP`, `THUMBS_DOWN`, `PEACE`, `ROCK`, `CALL_ME`, plus `SWIPE_LEFT/RIGHT/UP/DOWN` and `WAVE`.
+- **Eye Gaze & Facial Expressions (`vision_cam/face_eye.py`)**: MediaPipe `FaceLandmarker` tracking iris gaze (`CENTER`, `LEFT`, `RIGHT`, `UP`, `DOWN`, dwell time) and expressions (`NEUTRAL`, `HAPPY`, `SAD`, `CRYING`, `ANGRY`, `SURPRISED`, `CONFUSED`, `TIRED`, `WINK_LEFT/RIGHT`).
+- **Multimodal Fusion (`Point + "Explain this"`) (`vision_cam/fusion.py`)**: Fuses pointing coordinates, facial expressions, and live voice queries to stream annotated frames to Gemini Live; includes edge-triggered standalone gestures (`OPEN_PALM` -> play/pause, `THUMBS_UP` -> confirm modal).
+- **Live HUD Camera Panel (`voice/web/`)**: Built-in expandable camera preview (compact corner widget or full HD expanded view) with live `CAM`, `HANDS`, `FACE/EYE`, `TRACING`, and `ACTIONS` toggles.
+
+---
+
 ## Architecture
 
+![JARVIS Multimodal Architecture](docs/architecture.png)
+
 ```text
-app.py                  Flask HTTP API (/chat, /execute, /dashboard)
-agent.py                Gemini AI Agent with 41-section directive, function calling & 0ms fast-paths
+app.py                  Flask HTTP API (/chat, /execute, /dashboard) with origin & token guard
+agent.py                Gemini AI Agent with 58 native function-calling tools & 0ms fast-paths
 dispatcher.py           Central router, request validator, and latency logger
 config.py               Configuration, paths, environment variables
-actions/                Action domain handlers (context, macro, vision, command, apps, etc.)
-commands/               Windows Command Master reference knowledge base & safety engine
-  catalog.py            PDF extractor and catalog compiler (492 commands)
-  database.py           SQLite (commands.db) & JSON (commands.json) store with fuzzy search
-  safety.py             4-tier risk classification, injection protection, confirmation policy
-  executor.py           Safe CMD and PowerShell subprocess runner with timeouts
-  interpreter.py        Translates CLI stdout/stderr into voice-friendly natural language
-  intent_matcher.py     Natural-language intent detector and dynamic parameter parser
-  dataset_generator.py  Generates 24,000+ training records (jarvis_command_dataset.jsonl)
+actions/                18 action domain handlers (context, macro, vision, command, apps, etc.)
+commands/               Windows Command Master reference knowledge base (492 commands) & safety engine
 scanner/                Windows filesystem, Start Menu, Registry, and Store app scanner
 search/                 RapidFuzz indexing over installed applications
-voice/                  Voice client: wake word listener, Whisper STT, TTS, and pywebview HUD
-  web/                  Next.js 15 + Three.js holographic particle orb application
-tests/                  Pytest suite (160 automated unit and integration tests)
+vision_cam/             Isolated Multimodal HCI (capture, probe, gestures, face_eye, fusion, runtime)
+voice/                  Voice client: Gemini Live API, wake word, Whisper STT, TTS, and pywebview HUD
+  web/                  Next.js 16 + Three.js holographic particle orb & live Vision Cam HUD
+tests/                  Pytest suite (200 automated unit and integration tests)
 ```
 
 ---
 
 ## Automated Tests
 
-Run the full automated test suite (including command database, safety blocks, agent tools, vision QA, macro orchestrator, ambient context, bilingual auto-switch, and API routes):
+Run the full automated test suite:
 
 ```powershell
-.venv\Scripts\pip install -r requirements-dev.txt
-.venv\Scripts\python -m pytest tests/ -v
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest tests/ -q
 ```
 
 ```text
-======================= 160 passed, 1 warning in 21.18s =======================
+======================= 200 passed, 1 warning in 41.48s =======================
 ```
 
 ---

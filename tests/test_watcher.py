@@ -8,6 +8,11 @@ import pytest
 from voice.watcher import SystemAlert, SystemWatcher
 
 
+@pytest.fixture(autouse=True)
+def _disable_quiet_hours_for_watcher_tests(monkeypatch):
+    monkeypatch.setattr("actions.context.is_quiet_hours", lambda: False)
+
+
 def test_system_alert_dataclass():
     alert = SystemAlert(
         alert_type="HIGH_RAM",

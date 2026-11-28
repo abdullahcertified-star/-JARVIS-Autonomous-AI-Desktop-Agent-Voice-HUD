@@ -4,4 +4,6 @@ soundfile>=0.12.1
 google-genai>=0.8.0
 openwakeword==0.6.0
 faster-whisper==1.2.1
+opencv-python>=4.10.0
+mediapipe>=0.10.20
 

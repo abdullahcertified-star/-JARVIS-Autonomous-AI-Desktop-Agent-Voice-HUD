@@ -278,7 +278,8 @@ class GestureAnalyzer:
             try:
                 self._landmarker.close()
             except Exception:
-                pass
+                if hasattr(self._landmarker, "_handle"):
+                    self._landmarker._handle = None
         self._landmarker = None
 
 
