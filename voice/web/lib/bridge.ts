@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
-import { useJarvisStore, type JarvisState, type Speaker, type Tone, type TelemetryData } from "./store";
+import { useJarvisStore, type JarvisState, type Speaker, type Tone, type TelemetryData, type VisionStatus } from "./store";
 
 declare global {
   interface Window {
     setState: (state: string) => void;
     setLevel: (level: number) => void;
     setMuted: (muted: boolean) => void;
+    setVisionStatus?: (vision: VisionStatus) => void;
     addMessage: (who: string, text: string, tone: string) => void;
     clearLog: () => void;
     showConfirmation: (
@@ -34,6 +35,8 @@ declare global {
         execute_action: (payload: any) => Promise<any>;
         send_chat: (text: string) => Promise<{ success: boolean; reply: string }>;
         resolve_confirmation: (id: string, approved: boolean) => Promise<any>;
+        get_vision_frame: () => Promise<{ success: boolean; frame: string; options: any; status?: any }>;
+        set_vision_options: (opts: Record<string, boolean>) => Promise<{ success: boolean; options: any }>;
       };
     };
   }
@@ -136,11 +139,13 @@ export function useBridge(): void {
   const pushCpuHistory = useJarvisStore((s) => s.pushCpuHistory);
   const setIsFullscreen = useJarvisStore((s) => s.setIsFullscreen);
   const setPendingConfirmation = useJarvisStore((s) => s.setPendingConfirmation);
+  const setVision = useJarvisStore((s) => s.setVision);
 
   useEffect(() => {
     window.setState = (state) => setState(state as JarvisState);
     window.setLevel = (level) => setLevel(level);
     window.setMuted = (muted) => setMuted(muted);
+    window.setVisionStatus = (vision) => setVision(vision);
     window.addMessage = (who, text, tone) =>
       addMessage(who as Speaker, text, (tone as Tone) || "positive");
     window.clearLog = () => clearLog();

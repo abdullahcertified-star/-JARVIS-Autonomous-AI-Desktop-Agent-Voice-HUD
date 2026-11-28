@@ -255,6 +255,28 @@ class _Api:
             return self._window_wrapper.resolve_confirmation(confirmation_id, approved)
         return {"success": False, "message": "Window wrapper not connected"}
 
+    def get_vision_frame(self) -> dict:
+        rt = getattr(self._window_wrapper, "vision_runtime", None) if self._window_wrapper else None
+        if rt is None:
+            return {"success": False, "frame": "", "options": {}}
+        return {
+            "success": True,
+            "frame": rt.get_preview_data_url(),
+            "options": rt.get_options(),
+            "status": rt.latest_status,
+        }
+
+    def set_vision_options(self, opts: dict) -> dict:
+        rt = getattr(self._window_wrapper, "vision_runtime", None) if self._window_wrapper else None
+        if rt is None:
+            from vision_cam.runtime import VisionRuntime
+            rt = VisionRuntime(window=self._window_wrapper, force=bool(opts.get("camera_enabled")))
+            if self._window_wrapper is not None:
+                self._window_wrapper.vision_runtime = rt
+            if opts.get("camera_enabled"):
+                rt.start()
+        return {"success": True, "options": rt.set_options(opts)}
+
 
 
 class JarvisWindow:
@@ -293,6 +315,7 @@ class JarvisWindow:
         self.current_state: State = "booting"
         self._bridge_ready = threading.Event()
         self._pending_messages: list[tuple[str, str, str]] = []
+        self.vision_runtime: Any = None
 
         api = _Api(self._window, self.muted, self)
         self._window.expose(
@@ -309,6 +332,8 @@ class JarvisWindow:
             api.execute_action,
             api.send_chat,
             api.resolve_confirmation,
+            api.get_vision_frame,
+            api.set_vision_options,
         )
 
     def on_close(self, callback) -> None:
@@ -463,6 +488,28 @@ class JarvisWindow:
     def set_level(self, level: float) -> None:
         try:
             self._window.evaluate_js(f"if (window.setLevel) window.setLevel({level})")
+        except Exception:
+            pass
+
+    def set_vision_status(
+        self,
+        gesture: str = "NONE",
+        movement: str = "STILL",
+        gaze: str = "CENTER",
+        expression: str = "NEUTRAL",
+        camera_active: bool = True,
+    ) -> None:
+        try:
+            payload = json.dumps(
+                {
+                    "camera_active": camera_active,
+                    "gesture": gesture,
+                    "movement": movement,
+                    "gaze": gaze,
+                    "expression": expression,
+                }
+            )
+            self._window.evaluate_js(f"if (window.setVisionStatus) window.setVisionStatus({payload})")
         except Exception:
             pass
 

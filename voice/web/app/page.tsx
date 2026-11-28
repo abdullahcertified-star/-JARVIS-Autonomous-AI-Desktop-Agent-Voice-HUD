@@ -28,7 +28,46 @@ export default function Page() {
   const state = useJarvisStore((s) => s.state);
   const muted = useJarvisStore((s) => s.muted);
   const view = useJarvisStore((s) => s.view);
+  const vision = useJarvisStore((s) => s.vision);
   const [isCompact, setIsCompact] = useState(false);
+  const [camExpanded, setCamExpanded] = useState(false);
+  const [camFrame, setCamFrame] = useState<string>("");
+  const [visionOpts, setVisionOpts] = useState({
+    camera_enabled: false,
+    hand_tracking_enabled: true,
+    face_tracking_enabled: true,
+    gesture_actions_enabled: true,
+    show_tracing: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const res = await callPywebview<{ success: boolean; frame: string; options: any }>("get_vision_frame");
+      if (!active || !res) return;
+      if (res.options && Object.keys(res.options).length > 0) {
+        setVisionOpts((prev) => ({ ...prev, ...res.options }));
+      }
+      setCamFrame(res.frame || "");
+    };
+    poll();
+    const id = setInterval(poll, 140);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const toggleVisionOpt = async (key: keyof typeof visionOpts) => {
+    const nextVal = !visionOpts[key];
+    setVisionOpts((prev) => ({ ...prev, [key]: nextVal }));
+    const res = await callPywebview<{ success: boolean; options: any }>("set_vision_options", {
+      [key]: nextVal,
+    });
+    if (res?.options) {
+      setVisionOpts((prev) => ({ ...prev, ...res.options }));
+    }
+  };
 
   useEffect(() => {
     const handleResize = () => {
@@ -59,6 +98,162 @@ export default function Page() {
               <ParticleSphere />
             </div>
             <div className={styles.status}>{muted ? "Muted" : STATUS_TEXT[state] ?? state}</div>
+            {vision.camera_active && (
+              <div
+                style={{
+                  marginTop: "8px",
+                  padding: "6px 14px",
+                  borderRadius: "999px",
+                  background: "rgba(10, 22, 38, 0.72)",
+                  border: "1px solid rgba(95, 214, 255, 0.35)",
+                  color: "#9be7ff",
+                  fontSize: "12px",
+                  letterSpacing: "0.06em",
+                  fontFamily: "monospace",
+                }}
+              >
+                CAM LIVE · GAZE: {vision.gaze} · EXPR: {vision.expression} · HAND: {vision.gesture}
+                {vision.movement !== "STILL" ? ` (${vision.movement})` : ""}
+              </div>
+            )}
+
+            <div
+              style={
+                camExpanded
+                  ? {
+                      position: "fixed",
+                      inset: "54px 24px 24px 24px",
+                      background: "rgba(8, 15, 26, 0.96)",
+                      border: "1px solid rgba(95, 214, 255, 0.45)",
+                      borderRadius: "14px",
+                      padding: "14px",
+                      backdropFilter: "blur(14px)",
+                      zIndex: 40,
+                      display: "flex",
+                      flexDirection: "column",
+                    }
+                  : {
+                      position: "absolute",
+                      right: "18px",
+                      bottom: "18px",
+                      width: "268px",
+                      background: "rgba(8, 15, 26, 0.85)",
+                      border: "1px solid rgba(95, 214, 255, 0.28)",
+                      borderRadius: "12px",
+                      padding: "10px",
+                      backdropFilter: "blur(10px)",
+                      zIndex: 20,
+                    }
+              }
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", gap: "6px" }}>
+                <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#9be7ff", letterSpacing: "0.08em" }}>
+                  VISION CAM
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                  <button
+                    onClick={() => {
+                      const next = !camExpanded;
+                      setCamExpanded(next);
+                      callPywebview("set_vision_options", { preview_hd: next });
+                    }}
+                    title={camExpanded ? "Shrink Camera Window" : "Expand Camera Window"}
+                    style={{
+                      fontSize: "11px",
+                      fontFamily: "monospace",
+                      padding: "2px 7px",
+                      borderRadius: "6px",
+                      border: "1px solid rgba(95,214,255,0.4)",
+                      background: "rgba(15, 23, 42, 0.7)",
+                      color: "#9be7ff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {camExpanded ? "⤡" : "⤢"}
+                  </button>
+                  <button
+                    onClick={() => toggleVisionOpt("camera_enabled")}
+                    style={{
+                      fontSize: "10px",
+                      fontFamily: "monospace",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                      border: "1px solid rgba(95,214,255,0.45)",
+                      background: visionOpts.camera_enabled ? "rgba(0, 200, 140, 0.25)" : "rgba(255, 70, 70, 0.2)",
+                      color: visionOpts.camera_enabled ? "#7dffcc" : "#ff9b9b",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {visionOpts.camera_enabled ? "CAM ON" : "CAM OFF"}
+                  </button>
+                </div>
+              </div>
+
+              {visionOpts.camera_enabled && camFrame ? (
+                <img
+                  src={camFrame}
+                  alt="JARVIS Camera"
+                  style={{
+                    width: "100%",
+                    height: camExpanded ? "calc(100% - 76px)" : "140px",
+                    flex: camExpanded ? 1 : undefined,
+                    objectFit: "contain",
+                    background: "#040810",
+                    borderRadius: "8px",
+                    marginBottom: "8px",
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: "100%",
+                    height: camExpanded ? "calc(100% - 76px)" : "90px",
+                    flex: camExpanded ? 1 : undefined,
+                    borderRadius: "8px",
+                    background: "rgba(4, 9, 16, 0.8)",
+                    border: "1px dashed rgba(95, 214, 255, 0.2)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#64748b",
+                    fontSize: "11px",
+                    fontFamily: "monospace",
+                    marginBottom: "8px",
+                  }}
+                >
+                  {visionOpts.camera_enabled ? "Connecting camera..." : "Camera Off"}
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+                {(
+                  [
+                    ["hand_tracking_enabled", "HANDS"],
+                    ["face_tracking_enabled", "FACE/EYE"],
+                    ["show_tracing", "TRACING"],
+                    ["gesture_actions_enabled", "ACTIONS"],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    onClick={() => toggleVisionOpt(k)}
+                    style={{
+                      flex: "1 1 45%",
+                      fontSize: "10px",
+                      fontFamily: "monospace",
+                      padding: "4px 6px",
+                      borderRadius: "6px",
+                      border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
+                      background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
+                      color: visionOpts[k] ? "#e0f7ff" : "#64748b",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {lbl}: {visionOpts[k] ? "ON" : "OFF"}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
         {view === "chat" && <ChatPanel />}

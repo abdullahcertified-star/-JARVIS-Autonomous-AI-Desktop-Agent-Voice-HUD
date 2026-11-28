@@ -52,6 +52,14 @@ export interface ConfirmationRequest {
   timeoutSeconds: number;
 }
 
+export interface VisionStatus {
+  camera_active: boolean;
+  gesture: string;
+  movement: string;
+  gaze: string;
+  expression: string;
+}
+
 interface JarvisStore {
   state: JarvisState;
   level: number;
@@ -63,6 +71,7 @@ interface JarvisStore {
   cpuHistory: number[];
   toast: string | null;
   pendingConfirmation: ConfirmationRequest | null;
+  vision: VisionStatus;
 
   setState: (state: JarvisState) => void;
   setLevel: (level: number) => void;
@@ -75,6 +84,7 @@ interface JarvisStore {
   pushCpuHistory: (val: number) => void;
   setToast: (toast: string | null) => void;
   setPendingConfirmation: (req: ConfirmationRequest | null) => void;
+  setVision: (vision: VisionStatus) => void;
 }
 
 
@@ -96,6 +106,7 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   cpuHistory: [12, 18, 15, 22, 19, 28, 24, 20, 25, 30],
   toast: null,
   pendingConfirmation: null,
+  vision: { camera_active: false, gesture: "NONE", movement: "STILL", gaze: "CENTER", expression: "NEUTRAL" },
 
   setState: (state) => set({ state }),
   setLevel: (level) => set({ level }),
@@ -117,5 +128,6 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
     })),
   setToast: (toast) => set({ toast }),
   setPendingConfirmation: (pendingConfirmation) => set({ pendingConfirmation }),
+  setVision: (vision) => set({ vision }),
 }));
 

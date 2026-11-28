@@ -45,3 +45,6 @@ out/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Downloaded MediaPipe binary models
+vision_cam/models/*.task

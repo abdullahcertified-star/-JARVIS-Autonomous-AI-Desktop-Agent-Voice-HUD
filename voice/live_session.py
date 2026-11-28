@@ -97,9 +97,15 @@ def _drain_queue(q: queue.Queue[bytes]) -> None:
 class LiveVoiceSession:
     """Manages one active Gemini Live API voice conversation."""
 
-    def __init__(self, window: Any, stop_event: threading.Event) -> None:
+    def __init__(
+        self,
+        window: Any,
+        stop_event: threading.Event,
+        vision_runtime: Any = None,
+    ) -> None:
         self.window = window
         self.stop_event = stop_event
+        self.vision_runtime = vision_runtime
         self.tool_map = build_tool_map()
         self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=256)
         self._outcome: SessionOutcome = "standby"
@@ -338,6 +344,23 @@ class LiveVoiceSession:
 
         await asyncio.to_thread(_play)
 
+    async def _send_video_loop(self, session: Any) -> None:
+        """Streams 1 FPS JPEG frames from VisionRuntime to Gemini Live when enabled."""
+        if self.vision_runtime is None:
+            return
+        while not self.stop_event.is_set() and not self._session_done.is_set():
+            try:
+                jpeg_bytes = await asyncio.to_thread(
+                    self.vision_runtime.get_latest_jpeg, True
+                )
+                if jpeg_bytes:
+                    await session.send_realtime_input(
+                        video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
+                    )
+            except Exception as exc:
+                logger.debug("Live video frame send skipped: %s", exc)
+            await asyncio.sleep(1.0)
+
     async def run(self) -> SessionOutcome:
         """Connects to Gemini Live API and runs the full-duplex voice session."""
         if not config.GEMINI_API_KEY:
@@ -355,6 +378,8 @@ class LiveVoiceSession:
                     asyncio.create_task(self._receive_loop(session)),
                     asyncio.create_task(self._playback_loop()),
                 ]
+                if self.vision_runtime is not None:
+                    tasks.append(asyncio.create_task(self._send_video_loop(session)))
                 await self._session_done.wait()
                 for t in tasks:
                     t.cancel()
@@ -369,7 +394,11 @@ class LiveVoiceSession:
         return self._outcome
 
 
-def run_live_session(window: Any, stop_event: threading.Event) -> SessionOutcome:
+def run_live_session(
+    window: Any,
+    stop_event: threading.Event,
+    vision_runtime: Any = None,
+) -> SessionOutcome:
     """Synchronous entry point for running a LiveVoiceSession from the voice thread."""
-    session = LiveVoiceSession(window, stop_event)
+    session = LiveVoiceSession(window, stop_event, vision_runtime=vision_runtime)
     return asyncio.run(session.run())

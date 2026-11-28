@@ -206,6 +206,7 @@ def _handle_voice_meta_command(
 def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
     wake_word = None
     watcher = None
+    vision_runtime = None
     sfx = get_sfx()
     try:
         window.set_state("thinking")
@@ -216,6 +217,17 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
             transcriber = Transcriber()
         speaker = Speaker()
         wake_word = WakeWordListener(stop_event=stop_event, pause_event=window.muted)
+
+        # Optional Multimodal Vision Runtime (only active when JARVIS_CAMERA_ENABLED=true)
+        try:
+            from vision_cam import config as vcam_config
+            if getattr(vcam_config, "CAMERA_ENABLED", False):
+                from vision_cam.runtime import VisionRuntime
+                vision_runtime = VisionRuntime(window=window).start()
+                window.vision_runtime = vision_runtime
+                print("Multimodal VisionRuntime started.")
+        except Exception as exc:
+            print(f"[Vision] Optional camera runtime unavailable: {exc}")
 
         # Initialize JARVIS agent so first query has zero latency
         from agent import get_agent
@@ -254,7 +266,7 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
             # 1b. REAL-TIME GEMINI LIVE API SESSION (zero-latency bidirectional audio)
             if live_enabled:
                 from voice.live_session import run_live_session
-                outcome = run_live_session(window, stop_event)
+                outcome = run_live_session(window, stop_event, vision_runtime=vision_runtime)
                 if outcome == "terminate":
                     sfx.play_shutdown()
                     farewell = "Positive sir, terminating all processes and shutting down. Goodbye, Sir Abdullah."
@@ -361,6 +373,8 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
     except Exception as exc:
         print(f"\n[Voice Engine] Unexpected error: {exc}")
     finally:
+        if vision_runtime is not None:
+            vision_runtime.stop()
         if watcher is not None:
             watcher.stop()
         if wake_word is not None:
