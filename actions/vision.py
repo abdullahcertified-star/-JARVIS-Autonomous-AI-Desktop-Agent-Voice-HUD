@@ -39,17 +39,44 @@ def _get_genai_client() -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
+def _get_active_camera_jpeg() -> bytes | None:
+    """Returns a full-res JPEG from VisionRuntime if the live camera is active."""
+    try:
+        from voice.ui import get_active_window
+
+        win = get_active_window()
+        rt = getattr(win, "vision_runtime", None) if win is not None else None
+        if rt is not None and getattr(rt, "camera_enabled", False):
+            return rt.get_latest_jpeg(annotate_pointing=True) or None
+    except Exception:
+        pass
+    return None
+
+
 def _analyze_screen(data: dict[str, Any]) -> dict[str, Any]:
-    """Inspects the desktop screen with a custom visual QA prompt."""
+    """Inspects the live camera (when active and appropriate) or the desktop screen."""
     prompt = (
         data.get("prompt")
         or data.get("query")
-        or "Describe what is currently visible on the screen concisely in 1 to 2 sentences."
+        or "Describe what is currently visible concisely in 1 to 2 sentences."
     )
     region = data.get("region")
+    source = str(data.get("source") or "").lower()
+    prompt_lower = prompt.lower()
+    explicit_screen = source == "screen" or any(
+        kw in prompt_lower
+        for kw in ("screen", "desktop", "monitor", "window", "browser", "code", "terminal", "error")
+    )
 
     try:
-        jpeg_bytes = capture_screen_jpeg(region)
+        cam_jpeg = None if (explicit_screen or region) else _get_active_camera_jpeg()
+        if cam_jpeg:
+            jpeg_bytes = cam_jpeg
+            context_desc = "live camera feed from the user's webcam"
+        else:
+            jpeg_bytes = capture_screen_jpeg(region)
+            context_desc = "screenshot of the user's desktop display"
+
         client = _get_genai_client()
         image_part = types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
 
@@ -59,7 +86,7 @@ def _analyze_screen(data: dict[str, Any]) -> dict[str, Any]:
             contents=[
                 image_part,
                 (
-                    "You are JARVIS multimodal vision system. Analyze this screenshot of the user's desktop display. "
+                    f"You are JARVIS multimodal vision system. Analyze this {context_desc}. "
                     f"User request: {prompt}\n\n"
                     "DIRECTIVE: Give a razor-sharp, natural response in 1-2 concise sentences. "
                     "Do not use markdown formatting, asterisks, bullet points, or filler words. Speak naturally."

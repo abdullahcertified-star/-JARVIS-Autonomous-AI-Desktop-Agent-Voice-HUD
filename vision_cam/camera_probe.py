@@ -5,21 +5,143 @@ from __future__ import annotations
 import platform
 import subprocess
 import sys
+import threading
+import urllib.request
 from typing import Any
+
+
+class _HttpMjpegCapture:
+    """Zero-buffer HTTP MJPEG reader that drains the socket and keeps only the latest frame."""
+
+    def __init__(self, url: str, cv2_mod: Any, timeout: float = 3.0) -> None:
+        self._url = url
+        self._cv2 = cv2_mod
+        self._cond = threading.Condition()
+        self._stop_event = threading.Event()
+        self._latest_jpg: bytes = b""
+        self._seq: int = 0
+        self._opened = False
+        self._resp: Any = None
+        self._thread: threading.Thread | None = None
+
+        req = urllib.request.Request(url, headers={"Connection": "keep-alive"})
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "multipart" not in ctype and "jpeg" not in ctype and "mjpeg" not in ctype:
+            resp.close()
+            raise ValueError(f"Not an MJPEG Content-Type: {ctype}")
+
+        self._resp = resp
+        self._opened = True
+        self._thread = threading.Thread(target=self._drain_loop, daemon=True)
+        self._thread.start()
+
+    def _drain_loop(self) -> None:
+        buf = bytearray()
+        read_fn = getattr(self._resp, "read1", None) or self._resp.read
+        try:
+            while not self._stop_event.is_set():
+                chunk = read_fn(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+
+                # Extract all complete JPEGs in buf, keeping only the newest one
+                newest_jpg: bytes | None = None
+                while True:
+                    soi = buf.find(b"\xff\xd8")
+                    if soi == -1:
+                        if len(buf) > 65536:
+                            del buf[:-2]
+                        break
+                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if eoi == -1:
+                        if soi > 0:
+                            del buf[:soi]
+                        break
+                    newest_jpg = bytes(buf[soi : eoi + 2])
+                    del buf[: eoi + 2]
+
+                if newest_jpg is not None:
+                    with self._cond:
+                        self._latest_jpg = newest_jpg
+                        self._seq += 1
+                        self._cond.notify_all()
+        except Exception:
+            pass
+        finally:
+            self._opened = False
+            with self._cond:
+                self._cond.notify_all()
+
+    def isOpened(self) -> bool:
+        return self._opened
+
+    def set(self, _prop: int, _value: float) -> bool:
+        return True
+
+    def get(self, _prop: int) -> float:
+        return 0.0
+
+    def read(self) -> tuple[bool, Any]:
+        import numpy as np
+
+        with self._cond:
+            if not self._opened and not self._latest_jpg:
+                return False, None
+            start_seq = self._seq
+            if self._latest_jpg == b"" or start_seq == getattr(self, "_last_read_seq", 0):
+                self._cond.wait(timeout=2.0)
+            if not self._latest_jpg or self._seq == getattr(self, "_last_read_seq", 0):
+                return False, None
+            jpg = self._latest_jpg
+            self._last_read_seq = self._seq
+
+        arr = np.frombuffer(jpg, dtype=np.uint8)
+        frame = self._cv2.imdecode(arr, self._cv2.IMREAD_COLOR)
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return False, None
+        return True, frame
+
+    def release(self) -> None:
+        self._stop_event.set()
+        self._opened = False
+        try:
+            if self._resp is not None:
+                self._resp.close()
+        except Exception:
+            pass
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
 
 
 def _open_capture(cv2_mod: Any, source: int | str) -> tuple[Any, str]:
     """Opens a VideoCapture from an index or stream URL (e.g. DroidCam http://<ip>:4747/video)."""
     if isinstance(source, str):
+        if source.lower().startswith(("http://", "https://")) and hasattr(cv2_mod, "imdecode"):
+            try:
+                cap = _HttpMjpegCapture(source, cv2_mod)
+                if cap.isOpened():
+                    return cap, "HTTP_MJPEG"
+            except Exception:
+                pass
         cap = cv2_mod.VideoCapture(source)
         return cap, "STREAM_URL"
 
     if platform.system() == "Windows" and hasattr(cv2_mod, "CAP_DSHOW"):
         cap = cv2_mod.VideoCapture(source, cv2_mod.CAP_DSHOW)
         if cap is not None and cap.isOpened():
-            return cap, "CAP_DSHOW"
-        if cap is not None:
+            if not hasattr(cv2_mod, "imdecode"):
+                return cap, "CAP_DSHOW"
+            ret, frame = cap.read()
+            if ret and frame is not None and getattr(frame, "size", 0) > 0 and int(frame.max()) > 0:
+                return cap, "CAP_DSHOW"
             cap.release()
+        elif cap is not None:
+            cap.release()
+        return None, "NONE"
 
     cap = cv2_mod.VideoCapture(source)
     return cap, "DEFAULT"

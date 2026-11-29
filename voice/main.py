@@ -373,8 +373,9 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
     except Exception as exc:
         print(f"\n[Voice Engine] Unexpected error: {exc}")
     finally:
-        if vision_runtime is not None:
-            vision_runtime.stop()
+        rt = vision_runtime or getattr(window, "vision_runtime", None)
+        if rt is not None:
+            rt.stop()
         if watcher is not None:
             watcher.stop()
         if wake_word is not None:
@@ -382,9 +383,21 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
 
 
 def main() -> None:
+    import signal
+
     stop_event = threading.Event()
     window = JarvisWindow()
     window.on_close(stop_event.set)
+
+    def _on_sigint(_sig, _frame) -> None:
+        stop_event.set()
+        window.close()
+
+    try:
+        signal.signal(signal.SIGINT, _on_sigint)
+    except (ValueError, OSError):
+        pass
+
     try:
         window.start(_voice_loop, args=(window, stop_event))
     finally:

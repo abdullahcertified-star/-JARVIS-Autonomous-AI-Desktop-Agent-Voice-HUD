@@ -8,6 +8,7 @@ import styles from "./NavBar.module.css";
 const ITEMS: { key: View; label: string; icon: string }[] = [
   { key: "dashboard", label: "DASHBOARD", icon: "▦" },
   { key: "home", label: "CORE ORB", icon: "⌂" },
+  { key: "argame", label: "AR GAME", icon: "🎮" },
   { key: "chat", label: "TERMINAL", icon: "💬" },
 ];
 

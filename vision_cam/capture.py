@@ -10,7 +10,7 @@ from typing import Any, Optional
 import numpy as np
 
 from vision_cam import config
-from vision_cam.camera_probe import _open_capture
+from vision_cam.camera_probe import _open_capture, setup_adb_usb_forward
 
 logger = logging.getLogger("jarvis.vision_cam.capture")
 
@@ -27,19 +27,10 @@ def _get_gamma_lut(gamma: float = 0.86) -> np.ndarray:
 
 
 def enhance_frame(frame: np.ndarray, cv2_mod: Any) -> np.ndarray:
-    """Applies natural studio brightness lift, grain smoothing, and clean sharpness."""
+    """Applies fast (<2ms) studio brightness lift without slowing capture."""
     try:
-        # 1. Gentle gamma lift for brighter, clearer face lighting without HDR halos
-        bright = cv2_mod.LUT(frame, _get_gamma_lut(0.86))
-        # 2. Light bilateral smoothing to reduce webcam grain while keeping edges crisp
-        if hasattr(cv2_mod, "bilateralFilter"):
-            smooth = cv2_mod.bilateralFilter(bright, 5, 30, 30)
-        else:
-            smooth = bright
-        # 3. Subtle contrast + clean micro-sharpening
-        adjusted = cv2_mod.convertScaleAbs(smooth, alpha=1.05, beta=4)
-        blurred = cv2_mod.GaussianBlur(adjusted, (0, 0), 1.0)
-        return cv2_mod.addWeighted(adjusted, 1.12, blurred, -0.12, 0)
+        bright = cv2_mod.LUT(frame, _get_gamma_lut(0.88))
+        return cv2_mod.convertScaleAbs(bright, alpha=1.04, beta=3)
     except Exception:
         return frame
 
@@ -105,7 +96,8 @@ class CameraStream:
             if self._latest is None:
                 return None
             ts, frame = self._latest
-            return ts, frame.copy()
+            out = frame.copy()
+        return ts, out
 
     def _open_device(self, cv2_mod: Any) -> Any:
         cap, _backend = _open_capture(cv2_mod, self.source)
@@ -119,6 +111,19 @@ class CameraStream:
             return cap
         if cap is not None:
             cap.release()
+
+        # Smart fallback: if default index 0 has no local webcam, try DroidCam USB stream
+        if self.source == 0:
+            ok_adb, url = setup_adb_usb_forward(4747)
+            fallback_url = url if ok_adb else "http://127.0.0.1:4747/video"
+            cap2, _ = _open_capture(cv2_mod, fallback_url)
+            if cap2 is not None and cap2.isOpened():
+                if hasattr(cv2_mod, "CAP_PROP_BUFFERSIZE"):
+                    cap2.set(cv2_mod.CAP_PROP_BUFFERSIZE, 1)
+                self.source = fallback_url
+                return cap2
+            if cap2 is not None:
+                cap2.release()
         return None
 
     def _capture_loop(self) -> None:
@@ -157,13 +162,13 @@ class CameraStream:
                         self._stop_event.wait(0.5)
                         continue
 
-                # Stream URLs (DroidCam MJPEG) block naturally on cap.read();
-                # sleeping here causes FFmpeg/TCP buffer backlog (10-15s lag).
+                # Real cameras block naturally on cap.read(); sleeping frame_interval
+                # causes driver ring-buffer lag when camera FPS > 1/frame_interval.
+                # Only yield briefly if cap.read() returned instantaneously (e.g. mocks).
                 if not is_stream_url:
                     elapsed = time.monotonic() - t_start
-                    remaining = frame_interval - elapsed
-                    if remaining > 0:
-                        self._stop_event.wait(remaining)
+                    if elapsed < 0.002:
+                        self._stop_event.wait(0.005)
         finally:
             if cap is not None:
                 cap.release()

@@ -40,13 +40,58 @@ def get_active_window() -> Optional["JarvisWindow"]:
 
 
 def _start_static_server(directory: Path) -> int:
-    """Serves the Next.js static export on 127.0.0.1 on a free port,
-    returning that port. Runs on a daemon thread -- no explicit shutdown
-    needed, it dies with the process. A real HTTP server (not a bare
-    file:// load) is required here because the exported build references
-    its JS/CSS with root-absolute paths like /_next/static/..."""
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    """Serves the Next.js static export and /vision.mjpeg on 127.0.0.1 on a free port."""
+    import time
+
+    class _HudHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(directory), **kwargs)
+
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/vision.mjpeg"):
+                import socket
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except Exception:
+                    pass
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.send_header("Pragma", "no-cache")
+                self.end_headers()
+                last_seq = -1
+                last_sent = b""
+                try:
+                    self.wfile.write(b"--frame\r\n")
+                    self.wfile.flush()
+                    while True:
+                        win = get_active_window()
+                        rt = getattr(win, "vision_runtime", None) if win else None
+                        if rt is not None and hasattr(rt, "wait_for_preview_frame"):
+                            last_seq, jpg = rt.wait_for_preview_frame(last_seq, timeout=0.5)
+                        else:
+                            jpg = rt.get_preview_jpeg_bytes() if rt else b""
+                            if not jpg or jpg is last_sent:
+                                time.sleep(0.03)
+                                continue
+                        if jpg and jpg is not last_sent:
+                            last_sent = jpg
+                            self.wfile.write(
+                                b"Content-Type: image/jpeg\r\nContent-Length: "
+                                + str(len(jpg)).encode("ascii")
+                                + b"\r\n\r\n"
+                                + jpg
+                                + b"\r\n--frame\r\n"
+                            )
+                            self.wfile.flush()
+                except Exception:
+                    return
+            super().do_GET()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HudHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server.server_address[1]
@@ -277,6 +322,12 @@ class _Api:
                 rt.start()
         return {"success": True, "options": rt.set_options(opts)}
 
+    def scan_room(self) -> dict:
+        rt = getattr(self._window_wrapper, "vision_runtime", None) if self._window_wrapper else None
+        if rt is None:
+            return {"success": False, "open_zones": [], "obstacles": [], "message": "Vision runtime not started"}
+        return rt.scan_current_room()
+
 
 
 class JarvisWindow:
@@ -334,6 +385,7 @@ class JarvisWindow:
             api.resolve_confirmation,
             api.get_vision_frame,
             api.set_vision_options,
+            api.scan_room,
         )
 
     def on_close(self, callback) -> None:

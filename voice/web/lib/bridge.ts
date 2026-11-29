@@ -37,6 +37,7 @@ declare global {
         resolve_confirmation: (id: string, approved: boolean) => Promise<any>;
         get_vision_frame: () => Promise<{ success: boolean; frame: string; options: any; status?: any }>;
         set_vision_options: (opts: Record<string, boolean>) => Promise<{ success: boolean; options: any }>;
+        scan_room: () => Promise<{ success: boolean; open_zones: any[]; obstacles: any[]; message: string }>;
       };
     };
   }

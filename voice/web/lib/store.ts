@@ -19,7 +19,7 @@ export interface ChatMessage {
   timestamp: string;
 }
 
-export type View = "dashboard" | "home" | "chat";
+export type View = "dashboard" | "home" | "chat" | "argame";
 
 export interface TelemetryData {
   cpu_percent: number;

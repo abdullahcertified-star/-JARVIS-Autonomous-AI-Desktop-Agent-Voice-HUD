@@ -108,11 +108,12 @@ class LiveVoiceSession:
         self.stop_event = stop_event
         self.vision_runtime = vision_runtime
         self.tool_map = build_tool_map()
-        self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=256)
+        self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=512)
         self._outcome: SessionOutcome = "standby"
         self._session_done = asyncio.Event()
         self._last_activity = time.monotonic()
         self._speaking_until = 0.0
+        self._is_model_speaking = False
 
     def _check_user_meta(self, text: str) -> Optional[SessionOutcome]:
         """Checks user transcript for confirmation, termination, or standby commands."""
@@ -142,8 +143,11 @@ class LiveVoiceSession:
                 output = f"Unknown tool: {name}"
             else:
                 try:
-                    result = await asyncio.to_thread(fn, **args)
+                    result = await asyncio.wait_for(asyncio.to_thread(fn, **args), timeout=15.0)
                     output = str(result)
+                except asyncio.TimeoutError:
+                    logger.warning("Live tool '%s' timed out after 15s", name)
+                    output = f"Tool timeout in {name}: operation took too long."
                 except Exception as exc:
                     logger.warning("Live tool '%s' failed: %s", name, exc)
                     output = f"Tool error in {name}: {exc}"
@@ -167,7 +171,7 @@ class LiveVoiceSession:
 
         def _read_stream() -> None:
             ambient = get_ambient_threshold()
-            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 3.0)), 450.0)
+            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 4.0)), 750.0)
             barge_hits = 0
 
             with open_input_stream(_MIC_CHUNK_SAMPLES) as stream:
@@ -180,18 +184,26 @@ class LiveVoiceSession:
                     if muted_event is not None and muted_event.is_set():
                         continue
 
-                    # Echo gate: while Jarvis is speaking, suppress low-level speaker echo
-                    # while allowing normal-volume user barge-in (>= 450 RMS / 3x ambient).
-                    is_jarvis_speaking = time.monotonic() < self._speaking_until or not self._playback_q.empty()
+                    # Echo gate: while Jarvis is speaking, suppress speaker echo
+                    # while allowing user barge-in (>= 750 RMS / 4x ambient for ~150ms).
+                    now_mono = time.monotonic()
+                    if self._is_model_speaking and now_mono > (self._speaking_until + 1.0) and self._playback_q.empty():
+                        self._is_model_speaking = False
+                    is_jarvis_speaking = (
+                        self._is_model_speaking
+                        or now_mono < self._speaking_until
+                        or not self._playback_q.empty()
+                    )
                     if is_jarvis_speaking:
                         if rms >= barge_thresh:
                             barge_hits += 1
                         else:
                             barge_hits = 0
-                        if barge_hits < 2:
+                        if barge_hits < 3:
                             continue
                         # Instant local barge-in: clear playback buffer immediately
                         _drain_queue(self._playback_q)
+                        self._is_model_speaking = False
                         self._speaking_until = 0.0
                         self.window.set_state("listening")
                     else:
@@ -216,11 +228,18 @@ class LiveVoiceSession:
                         loop,
                     )
                     try:
-                        fut.result(timeout=2.0)
-                    except Exception:
+                        fut.result(timeout=5.0)
+                    except TimeoutError:
+                        logger.debug("Mic audio send timed out; continuing.")
+                        continue
+                    except Exception as exc:
+                        logger.warning("Mic audio send failed (%s); ending live session.", exc)
                         break
 
-        await asyncio.to_thread(_read_stream)
+        try:
+            await asyncio.to_thread(_read_stream)
+        finally:
+            self._session_done.set()
 
     async def _receive_loop(self, session: Any) -> None:
         """Receives audio chunks, transcriptions, barge-in signals, and tool calls."""
@@ -269,6 +288,8 @@ class LiveVoiceSession:
 
                 if getattr(sc, "interrupted", False):
                     _drain_queue(self._playback_q)
+                    self._is_model_speaking = False
+                    self._speaking_until = 0.0
                     _flush_model()
                     self.window.set_state("listening")
                     self._last_activity = time.monotonic()
@@ -301,15 +322,20 @@ class LiveVoiceSession:
                         inline = getattr(part, "inline_data", None)
                         data = getattr(inline, "data", None) if inline else None
                         if data:
+                            raw_audio = bytes(data)
+                            self._is_model_speaking = True
+                            chunk_sec = len(raw_audio) / float(_LIVE_OUTPUT_RATE * 2)
+                            self._speaking_until = max(self._speaking_until, time.monotonic() + chunk_sec + 0.55)
                             self.window.set_state("speaking")
                             self._last_activity = time.monotonic()
                             try:
-                                self._playback_q.put_nowait(bytes(data))
+                                self._playback_q.put_nowait(raw_audio)
                             except queue.Full:
                                 _drain_queue(self._playback_q)
-                                self._playback_q.put_nowait(bytes(data))
+                                self._playback_q.put_nowait(raw_audio)
 
-                if getattr(sc, "turn_complete", False):
+                if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
+                    self._is_model_speaking = False
                     outcome = _flush_user()
                     _flush_model()
                     if outcome:
@@ -332,7 +358,8 @@ class LiveVoiceSession:
                 samplerate=_LIVE_OUTPUT_RATE,
                 channels=1,
                 dtype="int16",
-                blocksize=1200,
+                blocksize=0,
+                latency="high",
             ) as out_stream:
                 while not self.stop_event.is_set() and (not self._session_done.is_set() or not self._playback_q.empty()):
                     try:
@@ -342,25 +369,28 @@ class LiveVoiceSession:
                     if chunk:
                         now = time.monotonic()
                         self._last_activity = now
-                        # Keep echo gate active for chunk duration + 250ms room decay
+                        # Keep echo gate active for chunk duration + 450ms room decay
                         chunk_sec = len(chunk) / float(_LIVE_OUTPUT_RATE * 2)
-                        self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.25)
+                        self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.45)
                         out_stream.write(chunk)
 
         await asyncio.to_thread(_play)
 
     async def _send_video_loop(self, session: Any) -> None:
         """Streams 1 FPS JPEG frames from VisionRuntime to Gemini Live when enabled."""
-        if self.vision_runtime is None:
-            return
         while not self.stop_event.is_set() and not self._session_done.is_set():
+            rt = self.vision_runtime or getattr(self.window, "vision_runtime", None)
+            if rt is None or not getattr(rt, "camera_enabled", True):
+                await asyncio.sleep(0.5)
+                continue
             try:
-                jpeg_bytes = await asyncio.to_thread(
-                    self.vision_runtime.get_latest_jpeg, True
-                )
+                jpeg_bytes = await asyncio.to_thread(rt.get_latest_jpeg, True)
                 if jpeg_bytes:
-                    await session.send_realtime_input(
-                        video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
+                    await asyncio.wait_for(
+                        session.send_realtime_input(
+                            video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
+                        ),
+                        timeout=3.0,
                     )
             except Exception as exc:
                 logger.debug("Live video frame send skipped: %s", exc)
@@ -382,9 +412,8 @@ class LiveVoiceSession:
                     asyncio.create_task(self._send_mic_loop(session)),
                     asyncio.create_task(self._receive_loop(session)),
                     asyncio.create_task(self._playback_loop()),
+                    asyncio.create_task(self._send_video_loop(session)),
                 ]
-                if self.vision_runtime is not None:
-                    tasks.append(asyncio.create_task(self._send_video_loop(session)))
                 await self._session_done.wait()
                 for t in tasks:
                     t.cancel()

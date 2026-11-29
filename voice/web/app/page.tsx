@@ -9,6 +9,7 @@ import NavBar from "@/components/NavBar";
 import ChatPanel from "@/components/ChatPanel";
 import Dashboard from "@/components/Dashboard";
 import ConfirmationModal from "@/components/ConfirmationModal";
+import ARGame from "@/components/ARGame";
 import styles from "./page.module.css";
 
 // Three.js/WebGL needs the real browser environment -- never render it
@@ -31,7 +32,6 @@ export default function Page() {
   const vision = useJarvisStore((s) => s.vision);
   const [isCompact, setIsCompact] = useState(false);
   const [camExpanded, setCamExpanded] = useState(false);
-  const [camFrame, setCamFrame] = useState<string>("");
   const [visionOpts, setVisionOpts] = useState({
     camera_enabled: false,
     hand_tracking_enabled: true,
@@ -43,15 +43,14 @@ export default function Page() {
   useEffect(() => {
     let active = true;
     const poll = async () => {
-      const res = await callPywebview<{ success: boolean; frame: string; options: any }>("get_vision_frame");
+      const res = await callPywebview<{ success: boolean; options: any }>("get_vision_frame");
       if (!active || !res) return;
       if (res.options && Object.keys(res.options).length > 0) {
         setVisionOpts((prev) => ({ ...prev, ...res.options }));
       }
-      setCamFrame(res.frame || "");
     };
     poll();
-    const id = setInterval(poll, 140);
+    const id = setInterval(poll, 400);
     return () => {
       active = false;
       clearInterval(id);
@@ -189,9 +188,9 @@ export default function Page() {
                 </div>
               </div>
 
-              {visionOpts.camera_enabled && camFrame ? (
+              {visionOpts.camera_enabled ? (
                 <img
-                  src={camFrame}
+                  src="/vision.mjpeg"
                   alt="JARVIS Camera"
                   style={{
                     width: "100%",
@@ -258,6 +257,7 @@ export default function Page() {
         )}
         {view === "chat" && <ChatPanel />}
         {view === "dashboard" && <Dashboard />}
+        {view === "argame" && <ARGame />}
 
         {isCompact && (
           <button
