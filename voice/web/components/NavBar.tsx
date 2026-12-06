@@ -9,6 +9,7 @@ const ITEMS: { key: View; label: string; icon: string }[] = [
   { key: "dashboard", label: "DASHBOARD", icon: "▦" },
   { key: "home", label: "CORE ORB", icon: "⌂" },
   { key: "argame", label: "AR GAME", icon: "🎮" },
+  { key: "airdraw", label: "AIR DRAW", icon: "✏" },
   { key: "chat", label: "TERMINAL", icon: "💬" },
 ];
 
@@ -68,7 +69,7 @@ export default function NavBar() {
   return (
     <header className={styles.bar}>
       <div
-        className={styles.drag}
+        className={`${styles.drag} pywebview-drag-region`}
         onDoubleClick={handleToggleSize}
         title="Double-click to toggle Compact Float / Expanded HUD"
       />

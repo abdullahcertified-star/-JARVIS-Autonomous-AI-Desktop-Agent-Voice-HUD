@@ -61,6 +61,7 @@ class VisionRuntime:
             "gaze": "CENTER",
             "expression": "NEUTRAL",
             "pointing_tip_xy": None,
+            "hand_pointers": [],
         }
         self._last_pushed_status: tuple[bool, str, str, str, str] | None = None
 
@@ -166,8 +167,8 @@ class VisionRuntime:
         return scan_room_frame(frame)
 
     def _analysis_loop(self) -> None:
-        """Runs MediaPipe hand/face analysis & fusion at ~10 FPS without blocking live video."""
-        interval = 1.0 / float(max(1, min(config.CAMERA_FPS, 10)))
+        """Runs MediaPipe hand/face analysis & fusion at up to 20 FPS without blocking live video."""
+        interval = 1.0 / float(max(1, min(max(config.CAMERA_FPS, 20), 20)))
         last_ts = 0.0
         while not self._stop_event.is_set():
             t0 = time.monotonic()
@@ -212,6 +213,15 @@ class VisionRuntime:
                             "gaze": f_ev.gaze,
                             "expression": f_ev.expression,
                             "pointing_tip_xy": g_ev.pointing_tip_xy,
+                            "hand_pointers": [
+                                {
+                                    "gesture": p["gesture"],
+                                    "tip_xy": list(p["tip_xy"]),
+                                    "pinching": bool(p.get("pinching", False)),
+                                    "label": p.get("label", ""),
+                                }
+                                for p in getattr(g_ev, "hand_pointers", [])
+                            ],
                         }
                         sig = (True, g_ev.gesture, g_ev.movement, f_ev.gaze, f_ev.expression)
                         if sig != self._last_pushed_status and self.window is not None and hasattr(self.window, "set_vision_status"):

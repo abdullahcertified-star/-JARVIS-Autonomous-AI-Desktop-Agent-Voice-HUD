@@ -51,6 +51,22 @@ def _start_static_server(directory: Path) -> int:
             pass
 
         def do_GET(self):  # noqa: N802
+            if self.path.startswith("/vision.status"):
+                win = get_active_window()
+                rt = getattr(win, "vision_runtime", None) if win else None
+                payload = json.dumps(
+                    {
+                        "camera_active": bool(rt and getattr(rt, "camera_enabled", False)),
+                        "status": getattr(rt, "latest_status", None) if rt else None,
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if self.path.startswith("/vision.mjpeg"):
                 import socket
                 try:
@@ -354,7 +370,7 @@ class JarvisWindow:
             resizable=True,
             min_size=(460, 580),
             frameless=True,
-            easy_drag=True,
+            easy_drag=False,
             on_top=True,
             shadow=True,
             background_color="#04060a",

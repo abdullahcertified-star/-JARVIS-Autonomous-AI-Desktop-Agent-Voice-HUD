@@ -6,7 +6,7 @@ import math
 import time
 import urllib.request
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -43,6 +43,7 @@ class GestureEvent:
     confidence: float = 0.0
     pointing_tip_xy: tuple[float, float] | None = None
     pointing_vector: tuple[float, float] | None = None
+    hand_pointers: list[dict[str, Any]] = field(default_factory=list)
     timestamp: float = 0.0
     triggered: bool = False
     hand_count: int = 0
@@ -54,8 +55,18 @@ def _xy(lm: Any) -> tuple[float, float]:
     return float(lm.x), float(lm.y)
 
 
+def _xyz(lm: Any) -> tuple[float, float, float]:
+    if isinstance(lm, dict):
+        return float(lm["x"]), float(lm["y"]), float(lm.get("z", 0.0))
+    return float(lm.x), float(lm.y), float(getattr(lm, "z", 0.0))
+
+
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _dist3d(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
 
 
 def classify_landmarks(
@@ -66,30 +77,31 @@ def classify_landmarks(
         return "NONE", None, None
 
     pts = [_xy(lm) for lm in landmarks]
-    wrist = pts[0]
-    palm_size = max(_dist(wrist, pts[9]), 0.05)
+    pts3 = [_xyz(lm) for lm in landmarks]
+    wrist = pts3[0]
+    palm_size = max(_dist3d(wrist, pts3[9]), 0.05)
 
-    # Check finger extension by comparing tip-to-wrist vs PIP-to-wrist distance
-    index_ext = _dist(pts[8], wrist) > _dist(pts[6], wrist) * 1.12
-    middle_ext = _dist(pts[12], wrist) > _dist(pts[10], wrist) * 1.12
-    ring_ext = _dist(pts[16], wrist) > _dist(pts[14], wrist) * 1.12
-    pinky_ext = _dist(pts[20], wrist) > _dist(pts[18], wrist) * 1.12
+    # Check finger extension in 3D so pointing toward the camera doesn't foreshorten
+    index_ext = _dist3d(pts3[8], wrist) > _dist3d(pts3[6], wrist) * 1.06
+    middle_ext = _dist3d(pts3[12], wrist) > _dist3d(pts3[10], wrist) * 1.12
+    ring_ext = _dist3d(pts3[16], wrist) > _dist3d(pts3[14], wrist) * 1.12
+    pinky_ext = _dist3d(pts3[20], wrist) > _dist3d(pts3[18], wrist) * 1.12
 
-    thumb_tip = pts[4]
-    thumb_ip = pts[3]
-    thumb_mcp = pts[2]
-    index_mcp = pts[5]
+    thumb_tip = pts3[4]
+    thumb_ip = pts3[3]
+    thumb_mcp = pts3[2]
+    index_mcp = pts3[5]
     index_tip = pts[8]
     index_pip = pts[6]
 
     # Thumb is genuinely extended only when tip is well away from index MCP
     thumb_extended = (
-        _dist(thumb_tip, index_mcp) > palm_size * 0.55
-        and _dist(thumb_tip, wrist) > _dist(thumb_mcp, wrist) * 1.08
+        _dist3d(thumb_tip, index_mcp) > palm_size * 0.55
+        and _dist3d(thumb_tip, wrist) > _dist3d(thumb_mcp, wrist) * 1.08
     )
 
     # 1. PINCH / OK: thumb tip and index tip touching
-    pinch_dist = _dist(thumb_tip, index_tip)
+    pinch_dist = _dist3d(thumb_tip, pts3[8])
     if pinch_dist < palm_size * 0.35:
         if middle_ext and ring_ext and pinky_ext:
             return "OK", None, None
@@ -105,9 +117,9 @@ def classify_landmarks(
         vy = round(index_tip[1] - index_pip[1], 4)
         return "POINTING", (round(index_tip[0], 4), round(index_tip[1], 4)), (vx, vy)
 
-    # 4. PEACE: index + middle extended, ring + pinky curled
+    # 4. PEACE: index + middle extended, ring + pinky curled (returns fingertip for pen-up hover)
     if index_ext and middle_ext and not ring_ext and not pinky_ext:
-        return "PEACE", None, None
+        return "PEACE", (round(index_tip[0], 4), round(index_tip[1], 4)), None
 
     # 5. ROCK: index + pinky extended, middle + ring curled
     if index_ext and not middle_ext and not ring_ext and pinky_ext:
@@ -237,15 +249,35 @@ class GestureAnalyzer:
         best_tip = None
         best_vec = None
         best_conf = 0.0
+        hand_pointers: list[dict[str, Any]] = []
 
         for idx, landmarks in enumerate(hand_list):
             conf = 1.0
+            hand_label = f"H{idx}"
             if idx < len(handedness_list) and handedness_list[idx]:
                 conf = float(getattr(handedness_list[idx][0], "score", 1.0))
+                cat = getattr(handedness_list[idx][0], "category_name", None)
+                if cat:
+                    hand_label = str(cat)
             g, tip_xy, vec = classify_landmarks(landmarks)
-            if best_gesture == "NONE" or (g == "POINTING" and best_gesture != "POINTING"):
+            if len(landmarks) >= 21:
+                pts3 = [_xyz(lm) for lm in landmarks]
+                palm_sz = max(_dist3d(pts3[0], pts3[9]), 0.05)
+                is_pinching = _dist3d(pts3[4], pts3[8]) < palm_sz * 0.42
+                idx_xy = (round(float(_xy(landmarks[8])[0]), 4), round(float(_xy(landmarks[8])[1]), 4))
+                hand_pointers.append(
+                    {
+                        "gesture": g,
+                        "tip_xy": idx_xy,
+                        "pinching": is_pinching,
+                        "label": hand_label,
+                    }
+                )
+            if best_gesture == "NONE" and g != "NONE":
                 best_gesture, best_tip, best_vec, best_conf = g, tip_xy, vec, conf
-            elif g != "NONE" and conf > best_conf and best_gesture == "NONE":
+            elif g == "POINTING" and best_gesture != "POINTING":
+                best_gesture, best_tip, best_vec, best_conf = g, tip_xy, vec, conf
+            elif g == best_gesture and conf > best_conf:
                 best_gesture, best_tip, best_vec, best_conf = g, tip_xy, vec, conf
             best_conf = max(best_conf, conf)
 
@@ -266,6 +298,7 @@ class GestureAnalyzer:
             confidence=round(best_conf, 3),
             pointing_tip_xy=best_tip,
             pointing_vector=best_vec,
+            hand_pointers=hand_pointers,
             timestamp=ts,
             triggered=triggered,
             hand_count=len(hand_list),
@@ -317,14 +350,25 @@ def draw_gesture_overlay(
     cv2.rectangle(vis, (10, 10), (500, 48), (12, 18, 28), -1)
     cv2.putText(vis, label, (18, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 255, 180), 2)
 
-    if event.pointing_tip_xy is not None:
-        tx, ty = int(event.pointing_tip_xy[0] * w), int(event.pointing_tip_xy[1] * h)
+    pointers = getattr(event, "hand_pointers", None) or (
+        [{"gesture": event.gesture, "tip_xy": event.pointing_tip_xy}]
+        if event.pointing_tip_xy is not None
+        else []
+    )
+    for ptr in pointers:
+        if ptr.get("gesture") not in ("POINTING", "PEACE"):
+            continue
+        tip = ptr.get("tip_xy")
+        if tip is None:
+            continue
+        tx, ty = int(tip[0] * w), int(tip[1] * h)
         cv2.circle(vis, (tx, ty), 14, (0, 165, 255), 2)
         cv2.circle(vis, (tx, ty), 4, (0, 255, 255), -1)
-        if event.pointing_vector is not None:
-            ex = int(tx + event.pointing_vector[0] * w * 1.5)
-            ey = int(ty + event.pointing_vector[1] * h * 1.5)
-            cv2.arrowedLine(vis, (tx, ty), (ex, ey), (0, 255, 255), 2, tipLength=0.25)
+    if event.pointing_tip_xy is not None and event.pointing_vector is not None:
+        tx, ty = int(event.pointing_tip_xy[0] * w), int(event.pointing_tip_xy[1] * h)
+        ex = int(tx + event.pointing_vector[0] * w * 1.5)
+        ey = int(ty + event.pointing_vector[1] * h * 1.5)
+        cv2.arrowedLine(vis, (tx, ty), (ex, ey), (0, 255, 255), 2, tipLength=0.25)
 
     return vis
 

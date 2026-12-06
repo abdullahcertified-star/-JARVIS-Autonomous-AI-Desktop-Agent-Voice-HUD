@@ -10,6 +10,7 @@ import ChatPanel from "@/components/ChatPanel";
 import Dashboard from "@/components/Dashboard";
 import ConfirmationModal from "@/components/ConfirmationModal";
 import ARGame from "@/components/ARGame";
+import AirDraw from "@/components/AirDraw";
 import styles from "./page.module.css";
 
 // Three.js/WebGL needs the real browser environment -- never render it
@@ -258,6 +259,7 @@ export default function Page() {
         {view === "chat" && <ChatPanel />}
         {view === "dashboard" && <Dashboard />}
         {view === "argame" && <ARGame />}
+        {view === "airdraw" && <AirDraw />}
 
         {isCompact && (
           <button
