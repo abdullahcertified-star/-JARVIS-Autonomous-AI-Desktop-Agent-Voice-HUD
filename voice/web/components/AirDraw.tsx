@@ -11,6 +11,8 @@ interface Point {
 interface HandPointer {
   gesture: string;
   tip_xy: [number, number];
+  palm_xy?: [number, number];
+  palm_size?: number;
   pinching?: boolean;
   label?: string;
 }
@@ -18,16 +20,19 @@ interface HandPointer {
 interface CursorState extends Point {
   key: string;
   drawing: boolean;
+  erasing?: boolean;
+  eraserPx?: number;
 }
 
 type BrushStyle = "neon" | "marker" | "rainbow";
-type ShapeKind = "free" | "line" | "rect" | "circle";
+type ShapeKind = "free" | "line" | "rect" | "circle" | "zigzag" | "dashed";
 
 interface Stroke {
   points: Point[];
   color: string;
   size: number;
   erase: boolean;
+  eraserPx?: number;
   style?: BrushStyle;
   shape?: ShapeKind;
 }
@@ -170,11 +175,14 @@ export default function AirDraw() {
       if (s.erase) {
         ctx.globalCompositeOperation = "destination-out";
         ctx.strokeStyle = "rgba(0,0,0,1)";
-        ctx.lineWidth = s.size * 3.2;
+        ctx.lineWidth = s.eraserPx ?? s.size * 3.2;
       } else {
         ctx.globalCompositeOperation = "source-over";
         ctx.strokeStyle = strokePaint;
         ctx.lineWidth = s.size;
+        if (shape === "dashed") {
+          ctx.setLineDash([s.size * 2.5, s.size * 2.0]);
+        }
         if (style === "neon" || style === "rainbow") {
           ctx.shadowColor = style === "rainbow" ? "#a855f7" : s.color;
           ctx.shadowBlur = 14;
@@ -193,6 +201,30 @@ export default function AirDraw() {
         } else if (shape === "circle" && s.points.length >= 2) {
           const r = Math.hypot((pEnd.x - p0.x) * w, (pEnd.y - p0.y) * h);
           ctx.arc(p0.x * w, p0.y * h, r, 0, Math.PI * 2);
+        } else if (shape === "zigzag" && s.points.length >= 2) {
+          ctx.moveTo(p0.x * w, p0.y * h);
+          const amp = 10 + s.size * 1.1;
+          let sign = 1;
+          for (let i = 1; i < s.points.length; i++) {
+            const ax = s.points[i - 1].x * w;
+            const ay = s.points[i - 1].y * h;
+            const bx = s.points[i].x * w;
+            const by = s.points[i].y * h;
+            const dx = bx - ax;
+            const dy = by - ay;
+            const len = Math.hypot(dx, dy);
+            if (len < 6) {
+              ctx.lineTo(bx, by);
+              continue;
+            }
+            const nx = -dy / len;
+            const ny = dx / len;
+            const mx = (ax + bx) * 0.5 + nx * amp * sign;
+            const my = (ay + by) * 0.5 + ny * amp * sign;
+            sign *= -1;
+            ctx.lineTo(mx, my);
+            ctx.lineTo(bx, by);
+          }
         } else {
           const curvePts = s.erase ? s.points : smoothChaikin(s.points, 2);
           const cp0 = curvePts[0];
@@ -312,10 +344,12 @@ export default function AirDraw() {
           const key = ptr.label || `H${idx}`;
           seenKeys.add(key);
 
-          const rawX = Math.max(0, Math.min(1, Number(ptr.tip_xy[0])));
+          const isPalmErase = drawEnabledRef.current && ptr.gesture === "OPEN_PALM";
+          const srcPt = isPalmErase && Array.isArray(ptr.palm_xy) && ptr.palm_xy.length >= 2 ? ptr.palm_xy : ptr.tip_xy;
+          const rawX = Math.max(0, Math.min(1, Number(srcPt[0])));
           const rawPt: Point = {
             x: mirrorRef.current ? 1 - rawX : rawX,
-            y: Math.max(0, Math.min(1, Number(ptr.tip_xy[1]))),
+            y: Math.max(0, Math.min(1, Number(srcPt[1]))),
           };
           let pair = euroFiltersRef.current.get(key);
           if (!pair) {
@@ -333,26 +367,77 @@ export default function AirDraw() {
               : filtered;
           pair.last = smoothed;
 
+          const palmEraserPx = Math.max(
+            90,
+            Math.round((ptr.palm_size ?? 0.16) * (canvasRef.current?.width ?? 1000) * 0.8)
+          );
+
           const wantsDraw =
             drawModeRef.current === "pinch"
               ? Boolean(ptr.pinching)
               : ptr.gesture === "POINTING";
-          const drawActive = drawEnabledRef.current && wantsDraw;
+          const drawActive = drawEnabledRef.current && wantsDraw && !isPalmErase;
 
           // 2-frame draw-start hysteresis prevents accidental dots from depth jitter
           let isPtrDrawing = false;
           if (drawActive) {
             const hits = (handDrawHitsRef.current.get(key) ?? 0) + 1;
             handDrawHitsRef.current.set(key, hits);
-            isPtrDrawing = activeHandStrokesRef.current.has(key) || hits >= 2;
+            isPtrDrawing = (activeHandStrokesRef.current.get(key)?.erase === false) || hits >= 2;
           } else {
             handDrawHitsRef.current.set(key, 0);
           }
-          nextCursors.push({ ...smoothed, key, drawing: isPtrDrawing });
+          nextCursors.push({
+            ...smoothed,
+            key,
+            drawing: isPtrDrawing,
+            erasing: isPalmErase,
+            eraserPx: isPalmErase ? palmEraserPx : undefined,
+          });
 
-          if (isPtrDrawing) {
+          if (isPalmErase) {
             handMissCountRef.current.set(key, 0);
             let stroke = activeHandStrokesRef.current.get(key);
+            if (stroke && !stroke.erase) {
+              commitHandStroke(key);
+              stroke = undefined;
+            }
+            if (!stroke) {
+              stroke = {
+                points: [smoothed],
+                color: colorRef.current,
+                size: sizeRef.current,
+                erase: true,
+                eraserPx: palmEraserPx,
+                shape: "free",
+              };
+              activeHandStrokesRef.current.set(key, stroke);
+              needsRedraw = true;
+            } else {
+              const last = stroke.points[stroke.points.length - 1];
+              const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
+              if (stepDist >= 0.003) {
+                if (stepDist > 0.04) {
+                  const steps = Math.min(8, Math.ceil(stepDist / 0.025));
+                  for (let k = 1; k < steps; k++) {
+                    const t = k / steps;
+                    stroke.points.push({
+                      x: last.x + (smoothed.x - last.x) * t,
+                      y: last.y + (smoothed.y - last.y) * t,
+                    });
+                  }
+                }
+                stroke.points.push(smoothed);
+                needsRedraw = true;
+              }
+            }
+          } else if (isPtrDrawing) {
+            handMissCountRef.current.set(key, 0);
+            let stroke = activeHandStrokesRef.current.get(key);
+            if (stroke && stroke.erase) {
+              commitHandStroke(key);
+              stroke = undefined;
+            }
             if (!stroke) {
               stroke = {
                 points: [smoothed],
@@ -367,7 +452,7 @@ export default function AirDraw() {
             } else {
               const last = stroke.points[stroke.points.length - 1];
               const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
-              if (stepDist > 0.22) {
+              if (stepDist > 0.45) {
                 commitHandStroke(key);
                 activeHandStrokesRef.current.set(key, {
                   points: [smoothed],
@@ -378,12 +463,23 @@ export default function AirDraw() {
                   shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
                 });
                 needsRedraw = true;
-              } else if (stepDist >= 0.004) {
+              } else if (stepDist >= 0.003) {
+                // Interpolate intermediate points during fast sweeps so curves never skip
+                if (stepDist > 0.035 && (stroke.shape === "free" || stroke.shape === "zigzag" || stroke.shape === "dashed")) {
+                  const steps = Math.min(8, Math.ceil(stepDist / 0.02));
+                  for (let k = 1; k < steps; k++) {
+                    const t = k / steps;
+                    stroke.points.push({
+                      x: last.x + (smoothed.x - last.x) * t,
+                      y: last.y + (smoothed.y - last.y) * t,
+                    });
+                  }
+                }
                 stroke.points.push(smoothed);
                 needsRedraw = true;
               }
             }
-          } else if (!drawEnabledRef.current || ptr.gesture === "PEACE" || ptr.gesture === "OPEN_PALM" || ptr.gesture === "FIST" || drawModeRef.current === "pinch") {
+          } else if (!drawEnabledRef.current || ptr.gesture === "PEACE" || ptr.gesture === "FIST" || drawModeRef.current === "pinch") {
             handMissCountRef.current.set(key, 0);
             if (activeHandStrokesRef.current.has(key)) {
               commitHandStroke(key);
@@ -510,6 +606,7 @@ export default function AirDraw() {
   };
 
   const isDrawing = drawEnabled && cursors.some((c) => c.drawing);
+  const isErasing = drawEnabled && cursors.some((c) => c.erasing);
 
   return (
     <div
@@ -554,7 +651,7 @@ export default function AirDraw() {
               background: isDrawing ? "rgba(22, 101, 52, 0.35)" : "rgba(15, 23, 42, 0.6)",
             }}
           >
-            {isDrawing ? "● DRAWING (POINT)" : gesture === "PEACE" ? "◌ PEN UP (PEACE)" : `◌ ${gesture}`}
+            {isErasing ? "🧹 PALM ERASING" : isDrawing ? "● DRAWING (POINT)" : gesture === "PEACE" ? "◌ PEN UP (PEACE)" : `◌ ${gesture}`}
           </span>
         </div>
 
@@ -639,9 +736,21 @@ export default function AirDraw() {
 
           <button
             onClick={() =>
-              setShapeKind((s) => (s === "free" ? "line" : s === "line" ? "rect" : s === "rect" ? "circle" : "free"))
+              setShapeKind((s) =>
+                s === "free"
+                  ? "line"
+                  : s === "line"
+                    ? "rect"
+                    : s === "rect"
+                      ? "circle"
+                      : s === "circle"
+                        ? "zigzag"
+                        : s === "zigzag"
+                          ? "dashed"
+                          : "free"
+              )
             }
-            title="Cycle shape: FREEHAND / LINE / RECT / CIRCLE"
+            title="Cycle pattern: FREEHAND / LINE / RECT / CIRCLE / ZIGZAG / DASHED"
             style={{
               fontSize: "11px",
               padding: "4px 10px",
@@ -811,25 +920,38 @@ export default function AirDraw() {
           }}
         />
 
-        {/* Live Hand Fingertip Cursors (supports 1 or 2 hands) */}
-        {cursors.map((c) => (
-          <div
-            key={c.key}
-            style={{
-              position: "absolute",
-              left: `${c.x * 100}%`,
-              top: `${c.y * 100}%`,
-              transform: "translate(-50%, -50%)",
-              width: c.drawing ? `${Math.max(14, brushSize * 2)}px` : "18px",
-              height: c.drawing ? `${Math.max(14, brushSize * 2)}px` : "18px",
-              borderRadius: "999px",
-              border: `2px solid ${tool === "eraser" ? "#f472b6" : color}`,
-              background: c.drawing ? `${tool === "eraser" ? "#f472b6" : color}44` : "transparent",
-              boxShadow: `0 0 14px ${tool === "eraser" ? "#f472b6" : color}`,
-              pointerEvents: "none",
-            }}
-          />
-        ))}
+        {/* Live Hand Fingertip / Palm Eraser Cursors (supports 1 or 2 hands) */}
+        {cursors.map((c) => {
+          const isEraser = Boolean(c.erasing) || tool === "eraser";
+          const diameter = c.erasing && c.eraserPx
+            ? c.eraserPx
+            : c.drawing
+              ? Math.max(14, brushSize * 2)
+              : 18;
+          const borderCol = isEraser ? "#f472b6" : color;
+          return (
+            <div
+              key={c.key}
+              style={{
+                position: "absolute",
+                left: `${c.x * 100}%`,
+                top: `${c.y * 100}%`,
+                transform: "translate(-50%, -50%)",
+                width: `${diameter}px`,
+                height: `${diameter}px`,
+                borderRadius: "999px",
+                border: `2px ${c.erasing ? "dashed" : "solid"} ${borderCol}`,
+                background: c.erasing
+                  ? "rgba(244, 114, 182, 0.18)"
+                  : c.drawing
+                    ? `${borderCol}44`
+                    : "transparent",
+                boxShadow: `0 0 14px ${borderCol}`,
+                pointerEvents: "none",
+              }}
+            />
+          );
+        })}
 
         {/* Gesture Legend Overlay */}
         <div
@@ -848,8 +970,8 @@ export default function AirDraw() {
           }}
         >
           {drawMode === "pinch"
-            ? "🤏 PINCH (Thumb+Index): Draw | Open Fingers: Lift Pen | Mouse: Draw"
-            : "☝️ 1 Finger (Point): Draw (1 or 2 hands) | ✌️ 2 Fingers (Peace): Lift Pen | Mouse: Draw"}
+            ? "🤏 PINCH: Draw | 🖐 Open Palm: Full-Hand Erase | ✌️/✊: Lift Pen | Mouse: Draw"
+            : "☝️ 1 Finger: Draw | 🖐 Open Palm: Full-Hand Erase | ✌️ 2 Fingers: Lift Pen | Mouse: Draw"}
         </div>
       </div>
     </div>

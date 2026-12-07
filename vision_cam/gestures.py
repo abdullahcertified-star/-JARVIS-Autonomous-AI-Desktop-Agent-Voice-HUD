@@ -265,10 +265,13 @@ class GestureAnalyzer:
                 palm_sz = max(_dist3d(pts3[0], pts3[9]), 0.05)
                 is_pinching = _dist3d(pts3[4], pts3[8]) < palm_sz * 0.42
                 idx_xy = (round(float(_xy(landmarks[8])[0]), 4), round(float(_xy(landmarks[8])[1]), 4))
+                palm_xy = (round(float(_xy(landmarks[9])[0]), 4), round(float(_xy(landmarks[9])[1]), 4))
                 hand_pointers.append(
                     {
                         "gesture": g,
                         "tip_xy": idx_xy,
+                        "palm_xy": palm_xy,
+                        "palm_size": round(palm_sz, 4),
                         "pinching": is_pinching,
                         "label": hand_label,
                     }

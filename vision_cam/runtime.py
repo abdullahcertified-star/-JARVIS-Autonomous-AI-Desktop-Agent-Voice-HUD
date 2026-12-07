@@ -167,10 +167,11 @@ class VisionRuntime:
         return scan_room_frame(frame)
 
     def _analysis_loop(self) -> None:
-        """Runs MediaPipe hand/face analysis & fusion at up to 20 FPS without blocking live video."""
-        interval = 1.0 / float(max(1, min(max(config.CAMERA_FPS, 20), 20)))
+        """Runs MediaPipe hand/face analysis & fusion (30 FPS when hand-only, 20 FPS with face)."""
         last_ts = 0.0
         while not self._stop_event.is_set():
+            target_fps = 30.0 if not self.face_tracking_enabled else float(max(1, min(max(config.CAMERA_FPS, 20), 20)))
+            interval = 1.0 / target_fps
             t0 = time.monotonic()
             if not self.camera_enabled:
                 self._stop_event.wait(0.2)
@@ -217,6 +218,8 @@ class VisionRuntime:
                                 {
                                     "gesture": p["gesture"],
                                     "tip_xy": list(p["tip_xy"]),
+                                    "palm_xy": list(p["palm_xy"]) if p.get("palm_xy") else list(p["tip_xy"]),
+                                    "palm_size": float(p.get("palm_size", 0.14)),
                                     "pinching": bool(p.get("pinching", False)),
                                     "label": p.get("label", ""),
                                 }
