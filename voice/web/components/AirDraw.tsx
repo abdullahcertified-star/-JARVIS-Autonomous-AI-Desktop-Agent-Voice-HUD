@@ -8,12 +8,18 @@ interface Point {
   y: number; // normalized 0..1
 }
 
+type FingerName = "thumb" | "index" | "middle" | "ring" | "pinky";
+type FingerRule = "any" | "1" | "2" | "3" | "4" | "pinch";
+
 interface HandPointer {
   gesture: string;
   tip_xy: [number, number];
   palm_xy?: [number, number];
   palm_size?: number;
   pinching?: boolean;
+  finger_count?: number;
+  fingers?: Partial<Record<FingerName, boolean>>;
+  finger_tips?: Partial<Record<FingerName, [number, number]>>;
   label?: string;
 }
 
@@ -102,7 +108,17 @@ export default function AirDraw() {
   const [showCam, setShowCam] = useState(true);
   const [mirrorCam, setMirrorCam] = useState(false);
   const [drawEnabled, setDrawEnabled] = useState(true);
-  const [drawMode, setDrawMode] = useState<"auto" | "pinch">("auto");
+  const [fingerRule, setFingerRule] = useState<FingerRule>("any");
+  const [enabledFingers, setEnabledFingers] = useState<Record<FingerName, boolean>>({
+    thumb: false,
+    index: true,
+    middle: true,
+    ring: true,
+    pinky: true,
+  });
+  const [multiTip, setMultiTip] = useState(false);
+  const [palmErase, setPalmErase] = useState(true);
+  const [showFingerMenu, setShowFingerMenu] = useState(false);
   const [brushStyle, setBrushStyle] = useState<BrushStyle>("neon");
   const [shapeKind, setShapeKind] = useState<ShapeKind>("free");
   const [color, setColor] = useState("#38bdf8");
@@ -123,8 +139,14 @@ export default function AirDraw() {
   mirrorRef.current = mirrorCam;
   const drawEnabledRef = useRef(drawEnabled);
   drawEnabledRef.current = drawEnabled;
-  const drawModeRef = useRef(drawMode);
-  drawModeRef.current = drawMode;
+  const fingerRuleRef = useRef(fingerRule);
+  fingerRuleRef.current = fingerRule;
+  const enabledFingersRef = useRef(enabledFingers);
+  enabledFingersRef.current = enabledFingers;
+  const multiTipRef = useRef(multiTip);
+  multiTipRef.current = multiTip;
+  const palmEraseRef = useRef(palmErase);
+  palmEraseRef.current = palmErase;
   const brushStyleRef = useRef(brushStyle);
   brushStyleRef.current = brushStyle;
   const shapeKindRef = useRef(shapeKind);
@@ -341,156 +363,214 @@ export default function AirDraw() {
 
         rawPointers.forEach((ptr, idx) => {
           if (!Array.isArray(ptr.tip_xy) || ptr.tip_xy.length < 2) return;
-          const key = ptr.label || `H${idx}`;
-          seenKeys.add(key);
+          const handKey = ptr.label || `H${idx}`;
+          const rule = fingerRuleRef.current;
+          const allowed = enabledFingersRef.current;
+          const fMap = ptr.fingers || {};
+          const fTips = ptr.finger_tips || {};
 
-          const isPalmErase = drawEnabledRef.current && ptr.gesture === "OPEN_PALM";
-          const srcPt = isPalmErase && Array.isArray(ptr.palm_xy) && ptr.palm_xy.length >= 2 ? ptr.palm_xy : ptr.tip_xy;
-          const rawX = Math.max(0, Math.min(1, Number(srcPt[0])));
-          const rawPt: Point = {
-            x: mirrorRef.current ? 1 - rawX : rawX,
-            y: Math.max(0, Math.min(1, Number(srcPt[1]))),
-          };
-          let pair = euroFiltersRef.current.get(key);
-          if (!pair) {
-            pair = { fx: new OneEuroAxis(), fy: new OneEuroAxis() };
-            euroFiltersRef.current.set(key, pair);
-          }
-          const tSec = performance.now() / 1000;
-          const filtered: Point = {
-            x: pair.fx.filter(rawPt.x, tSec),
-            y: pair.fy.filter(rawPt.y, tSec),
-          };
-          const smoothed =
-            pair.last && Math.hypot(filtered.x - pair.last.x, filtered.y - pair.last.y) < 0.002
-              ? pair.last
-              : filtered;
-          pair.last = smoothed;
+          const isEraserMode = toolRef.current === "eraser";
 
-          const palmEraserPx = Math.max(
-            90,
-            Math.round((ptr.palm_size ?? 0.16) * (canvasRef.current?.width ?? 1000) * 0.8)
-          );
+          // In PALM ERASE mode, pointing/drawing is disabled and any open hand (3+ fingers) erases.
+          // In PEN mode, explicit OPEN_PALM erases when palmErase is ON (unless user specifically chose 4-finger draw with thumb tucked).
+          const isOpenHand =
+            ptr.gesture === "OPEN_PALM" || (typeof ptr.finger_count === "number" && ptr.finger_count >= 4);
+          const isPalmErase =
+            drawEnabledRef.current &&
+            (isEraserMode
+              ? isOpenHand || (typeof ptr.finger_count === "number" && ptr.finger_count >= 3)
+              : palmEraseRef.current &&
+                ptr.gesture === "OPEN_PALM" &&
+                (fMap.thumb !== false || rule !== "4"));
 
-          const wantsDraw =
-            drawModeRef.current === "pinch"
-              ? Boolean(ptr.pinching)
-              : ptr.gesture === "POINTING";
-          const drawActive = drawEnabledRef.current && wantsDraw && !isPalmErase;
+          // Closed fist guard: 0 extended fingers (and not pinching) NEVER draws or erases
+          const fCount = typeof ptr.finger_count === "number" ? ptr.finger_count : ptr.gesture === "FIST" ? 0 : 1;
+          const isFistClosed = ptr.gesture === "FIST" || (fCount === 0 && !ptr.pinching && !fMap.thumb);
 
-          // 2-frame draw-start hysteresis prevents accidental dots from depth jitter
-          let isPtrDrawing = false;
-          if (drawActive) {
-            const hits = (handDrawHitsRef.current.get(key) ?? 0) + 1;
-            handDrawHitsRef.current.set(key, hits);
-            isPtrDrawing = (activeHandStrokesRef.current.get(key)?.erase === false) || hits >= 2;
-          } else {
-            handDrawHitsRef.current.set(key, 0);
-          }
-          nextCursors.push({
-            ...smoothed,
-            key,
-            drawing: isPtrDrawing,
-            erasing: isPalmErase,
-            eraserPx: isPalmErase ? palmEraserPx : undefined,
-          });
+          const orderedFingers: FingerName[] = ["index", "middle", "ring", "pinky", "thumb"];
+          const activeEnabledFingers = orderedFingers.filter((fn) => allowed[fn] && fMap[fn]);
 
+          // Decide which tip(s) to track for this hand
+          const tipTargets: { subKey: string; ptRaw: [number, number]; canDraw: boolean }[] = [];
           if (isPalmErase) {
-            handMissCountRef.current.set(key, 0);
-            let stroke = activeHandStrokesRef.current.get(key);
-            if (stroke && !stroke.erase) {
-              commitHandStroke(key);
-              stroke = undefined;
-            }
-            if (!stroke) {
-              stroke = {
-                points: [smoothed],
-                color: colorRef.current,
-                size: sizeRef.current,
-                erase: true,
-                eraserPx: palmEraserPx,
-                shape: "free",
-              };
-              activeHandStrokesRef.current.set(key, stroke);
-              needsRedraw = true;
+            const pPt = Array.isArray(ptr.palm_xy) && ptr.palm_xy.length >= 2 ? ptr.palm_xy : ptr.tip_xy;
+            tipTargets.push({ subKey: handKey, ptRaw: pPt, canDraw: false });
+          } else if (isEraserMode) {
+            // In PALM ERASE mode, pointing/drawing is disabled
+            const pPt = Array.isArray(ptr.palm_xy) && ptr.palm_xy.length >= 2 ? ptr.palm_xy : ptr.tip_xy;
+            tipTargets.push({ subKey: handKey, ptRaw: pPt, canDraw: false });
+          } else if (rule === "pinch") {
+            tipTargets.push({ subKey: handKey, ptRaw: ptr.tip_xy, canDraw: Boolean(ptr.pinching) && !isFistClosed });
+          } else {
+            const countOk =
+              rule === "any"
+                ? activeEnabledFingers.length >= 1
+                : activeEnabledFingers.length === Number(rule);
+            const fallbackPt =
+              activeEnabledFingers.length > 0 && Array.isArray(fTips[activeEnabledFingers[0]])
+                ? (fTips[activeEnabledFingers[0]] as [number, number])
+                : ptr.tip_xy;
+
+            if (multiTipRef.current && countOk && activeEnabledFingers.length > 1) {
+              activeEnabledFingers.forEach((fn) => {
+                const pt = Array.isArray(fTips[fn]) ? (fTips[fn] as [number, number]) : fallbackPt;
+                tipTargets.push({ subKey: `${handKey}:${fn}`, ptRaw: pt, canDraw: !isFistClosed });
+              });
             } else {
-              const last = stroke.points[stroke.points.length - 1];
-              const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
-              if (stepDist >= 0.003) {
-                if (stepDist > 0.04) {
-                  const steps = Math.min(8, Math.ceil(stepDist / 0.025));
-                  for (let k = 1; k < steps; k++) {
-                    const t = k / steps;
-                    stroke.points.push({
-                      x: last.x + (smoothed.x - last.x) * t,
-                      y: last.y + (smoothed.y - last.y) * t,
-                    });
-                  }
-                }
-                stroke.points.push(smoothed);
-                needsRedraw = true;
-              }
+              const singleCanDraw =
+                !isFistClosed &&
+                (activeEnabledFingers.length > 0
+                  ? countOk
+                  : ptr.gesture === "POINTING" && allowed.index && (rule === "any" || rule === "1"));
+              tipTargets.push({ subKey: handKey, ptRaw: fallbackPt, canDraw: singleCanDraw });
             }
-          } else if (isPtrDrawing) {
-            handMissCountRef.current.set(key, 0);
-            let stroke = activeHandStrokesRef.current.get(key);
-            if (stroke && stroke.erase) {
-              commitHandStroke(key);
-              stroke = undefined;
+          }
+
+          for (const tgt of tipTargets) {
+            const key = tgt.subKey;
+            seenKeys.add(key);
+
+            const rawX = Math.max(0, Math.min(1, Number(tgt.ptRaw[0])));
+            const rawPt: Point = {
+              x: mirrorRef.current ? 1 - rawX : rawX,
+              y: Math.max(0, Math.min(1, Number(tgt.ptRaw[1]))),
+            };
+            let pair = euroFiltersRef.current.get(key);
+            if (!pair) {
+              pair = { fx: new OneEuroAxis(), fy: new OneEuroAxis() };
+              euroFiltersRef.current.set(key, pair);
             }
-            if (!stroke) {
-              stroke = {
-                points: [smoothed],
-                color: colorRef.current,
-                size: sizeRef.current,
-                erase: toolRef.current === "eraser",
-                style: brushStyleRef.current,
-                shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
-              };
-              activeHandStrokesRef.current.set(key, stroke);
-              needsRedraw = true;
+            const tSec = performance.now() / 1000;
+            const filtered: Point = {
+              x: pair.fx.filter(rawPt.x, tSec),
+              y: pair.fy.filter(rawPt.y, tSec),
+            };
+            const smoothed =
+              pair.last && Math.hypot(filtered.x - pair.last.x, filtered.y - pair.last.y) < 0.002
+                ? pair.last
+                : filtered;
+            pair.last = smoothed;
+
+            const palmEraserPx = Math.max(
+              90,
+              Math.round((ptr.palm_size ?? 0.16) * (canvasRef.current?.width ?? 1000) * 0.8)
+            );
+
+            const drawActive = drawEnabledRef.current && tgt.canDraw && !isPalmErase;
+
+            // 2-frame draw-start hysteresis prevents accidental dots from depth jitter
+            let isPtrDrawing = false;
+            if (drawActive) {
+              const hits = (handDrawHitsRef.current.get(key) ?? 0) + 1;
+              handDrawHitsRef.current.set(key, hits);
+              isPtrDrawing = (activeHandStrokesRef.current.get(key)?.erase === false) || hits >= 2;
             } else {
-              const last = stroke.points[stroke.points.length - 1];
-              const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
-              if (stepDist > 0.45) {
+              handDrawHitsRef.current.set(key, 0);
+            }
+            nextCursors.push({
+              ...smoothed,
+              key,
+              drawing: isPtrDrawing,
+              erasing: isPalmErase,
+              eraserPx: isPalmErase ? palmEraserPx : undefined,
+            });
+
+            if (isPalmErase) {
+              handMissCountRef.current.set(key, 0);
+              let stroke = activeHandStrokesRef.current.get(key);
+              if (stroke && !stroke.erase) {
                 commitHandStroke(key);
-                activeHandStrokesRef.current.set(key, {
+                stroke = undefined;
+              }
+              if (!stroke) {
+                stroke = {
+                  points: [smoothed],
+                  color: colorRef.current,
+                  size: sizeRef.current,
+                  erase: true,
+                  eraserPx: palmEraserPx,
+                  shape: "free",
+                };
+                activeHandStrokesRef.current.set(key, stroke);
+                needsRedraw = true;
+              } else {
+                const last = stroke.points[stroke.points.length - 1];
+                const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
+                if (stepDist >= 0.003) {
+                  if (stepDist > 0.04) {
+                    const steps = Math.min(8, Math.ceil(stepDist / 0.025));
+                    for (let k = 1; k < steps; k++) {
+                      const t = k / steps;
+                      stroke.points.push({
+                        x: last.x + (smoothed.x - last.x) * t,
+                        y: last.y + (smoothed.y - last.y) * t,
+                      });
+                    }
+                  }
+                  stroke.points.push(smoothed);
+                  needsRedraw = true;
+                }
+              }
+            } else if (isPtrDrawing) {
+              handMissCountRef.current.set(key, 0);
+              let stroke = activeHandStrokesRef.current.get(key);
+              if (stroke && stroke.erase) {
+                commitHandStroke(key);
+                stroke = undefined;
+              }
+              if (!stroke) {
+                stroke = {
                   points: [smoothed],
                   color: colorRef.current,
                   size: sizeRef.current,
                   erase: toolRef.current === "eraser",
                   style: brushStyleRef.current,
                   shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
-                });
+                };
+                activeHandStrokesRef.current.set(key, stroke);
                 needsRedraw = true;
-              } else if (stepDist >= 0.003) {
-                // Interpolate intermediate points during fast sweeps so curves never skip
-                if (stepDist > 0.035 && (stroke.shape === "free" || stroke.shape === "zigzag" || stroke.shape === "dashed")) {
-                  const steps = Math.min(8, Math.ceil(stepDist / 0.02));
-                  for (let k = 1; k < steps; k++) {
-                    const t = k / steps;
-                    stroke.points.push({
-                      x: last.x + (smoothed.x - last.x) * t,
-                      y: last.y + (smoothed.y - last.y) * t,
-                    });
+              } else {
+                const last = stroke.points[stroke.points.length - 1];
+                const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
+                if (stepDist > 0.55) {
+                  commitHandStroke(key);
+                  activeHandStrokesRef.current.set(key, {
+                    points: [smoothed],
+                    color: colorRef.current,
+                    size: sizeRef.current,
+                    erase: toolRef.current === "eraser",
+                    style: brushStyleRef.current,
+                    shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
+                  });
+                  needsRedraw = true;
+                } else if (stepDist >= 0.003) {
+                  if (stepDist > 0.03 && (stroke.shape === "free" || stroke.shape === "zigzag" || stroke.shape === "dashed")) {
+                    const steps = Math.min(10, Math.ceil(stepDist / 0.018));
+                    for (let k = 1; k < steps; k++) {
+                      const t = k / steps;
+                      stroke.points.push({
+                        x: last.x + (smoothed.x - last.x) * t,
+                        y: last.y + (smoothed.y - last.y) * t,
+                      });
+                    }
                   }
+                  stroke.points.push(smoothed);
+                  needsRedraw = true;
                 }
-                stroke.points.push(smoothed);
+              }
+            } else if (!drawEnabledRef.current || isFistClosed || rule === "pinch") {
+              handMissCountRef.current.set(key, 0);
+              if (activeHandStrokesRef.current.has(key)) {
+                commitHandStroke(key);
                 needsRedraw = true;
               }
-            }
-          } else if (!drawEnabledRef.current || ptr.gesture === "PEACE" || ptr.gesture === "FIST" || drawModeRef.current === "pinch") {
-            handMissCountRef.current.set(key, 0);
-            if (activeHandStrokesRef.current.has(key)) {
-              commitHandStroke(key);
-              needsRedraw = true;
-            }
-          } else {
-            const misses = (handMissCountRef.current.get(key) ?? 0) + 1;
-            handMissCountRef.current.set(key, misses);
-            if (misses >= 8 && activeHandStrokesRef.current.has(key)) {
-              commitHandStroke(key);
-              needsRedraw = true;
+            } else {
+              const misses = (handMissCountRef.current.get(key) ?? 0) + 1;
+              handMissCountRef.current.set(key, misses);
+              if (misses >= 6 && activeHandStrokesRef.current.has(key)) {
+                commitHandStroke(key);
+                needsRedraw = true;
+              }
             }
           }
         });
@@ -765,34 +845,39 @@ export default function AirDraw() {
           </button>
 
           <button
-            onClick={() => setDrawMode((m) => (m === "auto" ? "pinch" : "auto"))}
-            title="1-FINGER: Point to Draw, 2 Fingers (Peace) to Lift Pen | PINCH: Pinch thumb & index to Draw"
+            onClick={() => setShowFingerMenu((v) => !v)}
+            title="Customize how many fingers & which fingers draw"
             style={{
               fontSize: "11px",
               padding: "4px 10px",
               borderRadius: "6px",
-              border: "1px solid rgba(56,189,248,0.4)",
-              background: drawMode === "pinch" ? "rgba(14,116,144,0.45)" : "rgba(15,23,42,0.7)",
+              border: `1px solid ${showFingerMenu ? "rgba(56,189,248,0.85)" : "rgba(56,189,248,0.4)"}`,
+              background: showFingerMenu ? "rgba(14,116,144,0.55)" : "rgba(15,23,42,0.7)",
               color: "#e2e8f0",
               cursor: "pointer",
             }}
           >
-            {drawMode === "pinch" ? "MODE: PINCH" : "MODE: 1-FINGER"}
+            {fingerRule === "pinch"
+              ? "🤏 PINCH"
+              : fingerRule === "any"
+                ? "✋ FINGERS: 1-4"
+                : `✋ ${fingerRule} FINGER${fingerRule === "1" ? "" : "S"}`}
           </button>
 
           <button
             onClick={() => setTool((t) => (t === "pen" ? "eraser" : "pen"))}
+            title="Switch between PEN (drawing) and PALM ERASE (disables pointing, open hand erases)"
             style={{
               fontSize: "11px",
               padding: "4px 10px",
               borderRadius: "6px",
-              border: `1px solid ${tool === "eraser" ? "rgba(244,114,182,0.8)" : "rgba(56,189,248,0.4)"}`,
-              background: tool === "eraser" ? "rgba(157,23,77,0.45)" : "rgba(15,23,42,0.7)",
+              border: `1px solid ${tool === "eraser" ? "rgba(244,114,182,0.85)" : "rgba(56,189,248,0.4)"}`,
+              background: tool === "eraser" ? "rgba(157,23,77,0.55)" : "rgba(15,23,42,0.7)",
               color: "#f8fafc",
               cursor: "pointer",
             }}
           >
-            {tool === "eraser" ? "ERASER ON" : "PEN"}
+            {tool === "eraser" ? "🖐 PALM ERASE: ON" : "✏ PEN"}
           </button>
 
           <button
@@ -872,6 +957,119 @@ export default function AirDraw() {
           </button>
         </div>
       </div>
+
+      {/* User-Friendly Finger Customization Panel */}
+      {showFingerMenu && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "10px",
+            background: "rgba(8, 20, 38, 0.92)",
+            border: "1px solid rgba(56, 189, 248, 0.35)",
+            borderRadius: "10px",
+            padding: "8px 12px",
+            fontFamily: "monospace",
+            fontSize: "11px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ color: "#9be7ff", fontWeight: 700 }}>COUNT:</span>
+            {(
+              [
+                { id: "any", label: "ANY (1-4)" },
+                { id: "1", label: "1" },
+                { id: "2", label: "2" },
+                { id: "3", label: "3" },
+                { id: "4", label: "4" },
+                { id: "pinch", label: "PINCH" },
+              ] as { id: FingerRule; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => setFingerRule(opt.id)}
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  border: `1px solid ${fingerRule === opt.id ? "rgba(56,189,248,0.85)" : "rgba(148,163,184,0.3)"}`,
+                  background: fingerRule === opt.id ? "rgba(14,116,144,0.55)" : "rgba(15,23,42,0.65)",
+                  color: "#f8fafc",
+                  cursor: "pointer",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ color: "#9be7ff", fontWeight: 700 }}>ENABLE FINGERS:</span>
+            {(
+              [
+                { id: "thumb", label: "👍 Thumb" },
+                { id: "index", label: "☝️ Index" },
+                { id: "middle", label: "🖕 Middle" },
+                { id: "ring", label: "💍 Ring" },
+                { id: "pinky", label: "🤙 Pinky" },
+              ] as { id: FingerName; label: string }[]
+            ).map((f) => {
+              const active = enabledFingers[f.id];
+              return (
+                <button
+                  key={f.id}
+                  onClick={() =>
+                    setEnabledFingers((prev) => ({ ...prev, [f.id]: !prev[f.id] }))
+                  }
+                  style={{
+                    padding: "3px 8px",
+                    borderRadius: "6px",
+                    border: `1px solid ${active ? "rgba(74,222,128,0.75)" : "rgba(148,163,184,0.3)"}`,
+                    background: active ? "rgba(20,83,45,0.45)" : "rgba(15,23,42,0.65)",
+                    color: active ? "#bbf7d0" : "#94a3b8",
+                    cursor: "pointer",
+                  }}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <button
+              onClick={() => setMultiTip((v) => !v)}
+              title="Draw parallel lines from every active enabled finger at once"
+              style={{
+                padding: "3px 8px",
+                borderRadius: "6px",
+                border: `1px solid ${multiTip ? "rgba(168,85,247,0.8)" : "rgba(148,163,184,0.3)"}`,
+                background: multiTip ? "rgba(88,28,135,0.5)" : "rgba(15,23,42,0.65)",
+                color: "#f8fafc",
+                cursor: "pointer",
+              }}
+            >
+              {multiTip ? "MULTI-TIP: ON" : "SINGLE TIP"}
+            </button>
+
+            <button
+              onClick={() => setPalmErase((v) => !v)}
+              title="Open all 5 fingers to wipe/erase the screen"
+              style={{
+                padding: "3px 8px",
+                borderRadius: "6px",
+                border: `1px solid ${palmErase ? "rgba(244,114,182,0.75)" : "rgba(148,163,184,0.3)"}`,
+                background: palmErase ? "rgba(157,23,77,0.45)" : "rgba(15,23,42,0.65)",
+                color: "#f8fafc",
+                cursor: "pointer",
+              }}
+            >
+              {palmErase ? "🖐 PALM ERASE: ON" : "PALM ERASE: OFF"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Canvas + Live Camera Stage */}
       <div
@@ -969,9 +1167,11 @@ export default function AirDraw() {
             pointerEvents: "none",
           }}
         >
-          {drawMode === "pinch"
-            ? "🤏 PINCH: Draw | 🖐 Open Palm: Full-Hand Erase | ✌️/✊: Lift Pen | Mouse: Draw"
-            : "☝️ 1 Finger: Draw | 🖐 Open Palm: Full-Hand Erase | ✌️ 2 Fingers: Lift Pen | Mouse: Draw"}
+          {tool === "eraser"
+            ? "🖐 PALM ERASE MODE (Pointing Disabled): Open Hand to Wipe Screen | ✊ Fist: Stop | Mouse: Erase"
+            : fingerRule === "pinch"
+              ? "🤏 PINCH: Draw | ✊ Closed Fist: Lift Pen | 🖐 Open Palm: Full-Hand Erase"
+              : `✋ ${fingerRule === "any" ? "1-4 Enabled Fingers" : `${fingerRule} Finger(s)`}: Draw | ✊ Closed Fist: Lift Pen | 🖐 Open Palm: Erase`}
         </div>
       </div>
     </div>

@@ -81,8 +81,12 @@ def classify_landmarks(
     wrist = pts3[0]
     palm_size = max(_dist3d(wrist, pts3[9]), 0.05)
 
-    # Check finger extension in 3D so pointing toward the camera doesn't foreshorten
-    index_ext = _dist3d(pts3[8], wrist) > _dist3d(pts3[6], wrist) * 1.06
+    # Check finger extension in 3D so pointing toward the camera doesn't foreshorten,
+    # while ensuring a loose closed fist never falsely triggers POINTING.
+    index_ext = (
+        _dist3d(pts3[8], wrist) > _dist3d(pts3[6], wrist) * 1.10
+        and _dist3d(pts3[8], wrist) > _dist3d(pts3[5], wrist) * 1.25
+    )
     middle_ext = _dist3d(pts3[12], wrist) > _dist3d(pts3[10], wrist) * 1.12
     ring_ext = _dist3d(pts3[16], wrist) > _dist3d(pts3[14], wrist) * 1.12
     pinky_ext = _dist3d(pts3[20], wrist) > _dist3d(pts3[18], wrist) * 1.12
@@ -211,9 +215,9 @@ class GestureAnalyzer:
             base_options=BaseOptions(model_asset_path=str(model_file)),
             running_mode=vision.RunningMode.IMAGE,
             num_hands=2,
-            min_hand_detection_confidence=0.55,
-            min_hand_presence_confidence=0.55,
-            min_tracking_confidence=0.55,
+            min_hand_detection_confidence=0.42,
+            min_hand_presence_confidence=0.42,
+            min_tracking_confidence=0.42,
         )
         self._landmarker = vision.HandLandmarker.create_from_options(options)
         return self._landmarker
@@ -262,10 +266,28 @@ class GestureAnalyzer:
             g, tip_xy, vec = classify_landmarks(landmarks)
             if len(landmarks) >= 21:
                 pts3 = [_xyz(lm) for lm in landmarks]
-                palm_sz = max(_dist3d(pts3[0], pts3[9]), 0.05)
+                w3 = pts3[0]
+                palm_sz = max(_dist3d(w3, pts3[9]), 0.05)
                 is_pinching = _dist3d(pts3[4], pts3[8]) < palm_sz * 0.42
-                idx_xy = (round(float(_xy(landmarks[8])[0]), 4), round(float(_xy(landmarks[8])[1]), 4))
-                palm_xy = (round(float(_xy(landmarks[9])[0]), 4), round(float(_xy(landmarks[9])[1]), 4))
+                thumb_e = (
+                    _dist3d(pts3[4], pts3[5]) > palm_sz * 0.55
+                    and _dist3d(pts3[4], w3) > _dist3d(pts3[2], w3) * 1.08
+                )
+                idx_e = (
+                    _dist3d(pts3[8], w3) > _dist3d(pts3[6], w3) * 1.10
+                    and _dist3d(pts3[8], w3) > _dist3d(pts3[5], w3) * 1.25
+                )
+                mid_e = _dist3d(pts3[12], w3) > _dist3d(pts3[10], w3) * 1.12
+                rng_e = _dist3d(pts3[16], w3) > _dist3d(pts3[14], w3) * 1.12
+                pnk_e = _dist3d(pts3[20], w3) > _dist3d(pts3[18], w3) * 1.12
+                f_count = int(idx_e) + int(mid_e) + int(rng_e) + int(pnk_e)
+
+                def _rxy(i: int) -> list[float]:
+                    px, py = _xy(landmarks[i])
+                    return [round(float(px), 4), round(float(py), 4)]
+
+                idx_xy = tuple(_rxy(8))
+                palm_xy = tuple(_rxy(9))
                 hand_pointers.append(
                     {
                         "gesture": g,
@@ -273,6 +295,21 @@ class GestureAnalyzer:
                         "palm_xy": palm_xy,
                         "palm_size": round(palm_sz, 4),
                         "pinching": is_pinching,
+                        "finger_count": f_count,
+                        "fingers": {
+                            "thumb": thumb_e,
+                            "index": idx_e,
+                            "middle": mid_e,
+                            "ring": rng_e,
+                            "pinky": pnk_e,
+                        },
+                        "finger_tips": {
+                            "thumb": _rxy(4),
+                            "index": _rxy(8),
+                            "middle": _rxy(12),
+                            "ring": _rxy(16),
+                            "pinky": _rxy(20),
+                        },
                         "label": hand_label,
                     }
                 )

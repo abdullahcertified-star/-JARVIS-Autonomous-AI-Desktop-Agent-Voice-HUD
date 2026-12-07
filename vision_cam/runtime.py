@@ -221,6 +221,9 @@ class VisionRuntime:
                                     "palm_xy": list(p["palm_xy"]) if p.get("palm_xy") else list(p["tip_xy"]),
                                     "palm_size": float(p.get("palm_size", 0.14)),
                                     "pinching": bool(p.get("pinching", False)),
+                                    "finger_count": int(p.get("finger_count", 0)),
+                                    "fingers": p.get("fingers") or {},
+                                    "finger_tips": p.get("finger_tips") or {},
                                     "label": p.get("label", ""),
                                 }
                                 for p in getattr(g_ev, "hand_pointers", [])
