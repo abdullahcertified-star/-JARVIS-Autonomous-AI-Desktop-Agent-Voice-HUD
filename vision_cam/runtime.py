@@ -50,7 +50,7 @@ class VisionRuntime:
         self.camera_enabled: bool = bool(force or config.CAMERA_ENABLED)
         self.hand_tracking_enabled: bool = True
         self.face_tracking_enabled: bool = True
-        self.gesture_actions_enabled: bool = True
+        self.gesture_actions_enabled: bool = False
         self.show_tracing: bool = True
         self.preview_hd: bool = False
 

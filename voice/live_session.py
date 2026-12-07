@@ -29,7 +29,7 @@ logger = logging.getLogger("jarvis.live")
 
 _LIVE_INPUT_RATE = 16000
 _LIVE_OUTPUT_RATE = 24000
-_MIC_CHUNK_SAMPLES = 800  # 50ms at 16kHz
+_MIC_CHUNK_SAMPLES = int(_LIVE_INPUT_RATE * max(10, min(60, getattr(config, "LIVE_MIC_CHUNK_MS", 20))) / 1000)
 
 _SLEEP_TRIGGERS = (
     "go to sleep",
@@ -46,12 +46,15 @@ _SLEEP_TRIGGERS = (
     "take a break",
 )
 
-_LIVE_ADDENDUM = (
-    "\n\nREAL-TIME VOICE MODE:\n"
-    "- You are in a live bidirectional voice conversation with Sir Abdullah.\n"
-    "- Respond in the same language he speaks (English, Urdu, or Hinglish/Roman Urdu).\n"
-    "- Keep responses ultra-crisp (1-2 sentences) so conversation flows naturally.\n"
-    "- When asked about specific facts, numbers, or topics (e.g. Cicada 3301, current events), answer accurately using your knowledge or search_web_summary.\n"
+_LIVE_SYSTEM_INSTRUCTION = (
+    "You are JARVIS, Sir Abdullah's ultra-fast, action-oriented Windows desktop AI assistant.\n"
+    "RULES:\n"
+    "- Use available tools to execute actions on Windows instead of just explaining.\n"
+    "- Never claim an action succeeded unless the tool output confirms it.\n"
+    "- Speak in 1-2 crisp, natural sentences unless detailed explanation is requested.\n"
+    "- In English: prefix successes with 'Positive sir,' and failures with 'Negative sir,'.\n"
+    "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts).\n"
+    "- Answer factual questions directly using your knowledge or search_web_summary."
 )
 
 SessionOutcome = Literal["standby", "terminate", "fallback"]
@@ -63,24 +66,28 @@ def build_tool_map() -> dict[str, Any]:
 
 
 def build_live_config() -> types.LiveConnectConfig:
-    """Constructs the LiveConnectConfig with audio output, VAD, transcription, and tools."""
+    """Constructs the LiveConnectConfig with low-latency audio, VAD, thinking=0, and tools."""
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                    voice_name=getattr(config, "LIVE_API_VOICE", "Charon"),
+                    voice_name=getattr(config, "LIVE_API_VOICE", "Orus"),
                 )
             )
         ),
-        system_instruction=agent.SYSTEM_INSTRUCTION + _LIVE_ADDENDUM,
+        thinking_config=types.ThinkingConfig(
+            thinking_budget=int(getattr(config, "LIVE_THINKING_BUDGET", 0)),
+        ),
+        system_instruction=_LIVE_SYSTEM_INSTRUCTION,
         tools=agent.ALL_TOOLS,
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         realtime_input_config=types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
-                silence_duration_ms=500,
-                prefix_padding_ms=100,
+                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                silence_duration_ms=int(getattr(config, "LIVE_VAD_SILENCE_MS", 350)),
+                prefix_padding_ms=int(getattr(config, "LIVE_VAD_PREFIX_PADDING_MS", 150)),
             )
         ),
     )
@@ -109,11 +116,16 @@ class LiveVoiceSession:
         self.vision_runtime = vision_runtime
         self.tool_map = build_tool_map()
         self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=512)
+        self._audio_tx_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
         self._outcome: SessionOutcome = "standby"
         self._session_done = asyncio.Event()
         self._last_activity = time.monotonic()
         self._speaking_until = 0.0
         self._is_model_speaking = False
+        self._speech_end_ts: float = 0.0
+        self._first_rx_ts: float = 0.0
+        self._turn_rx_logged: bool = False
+        self._turn_play_logged: bool = False
 
     def _check_user_meta(self, text: str) -> Optional[SessionOutcome]:
         """Checks user transcript for confirmation, termination, or standby commands."""
@@ -164,15 +176,28 @@ class LiveVoiceSession:
             await session.send_tool_response(function_responses=responses)
 
     async def _send_mic_loop(self, session: Any) -> None:
-        """Streams 16kHz mono PCM audio from the microphone into the Live session."""
+        """Streams 16kHz mono PCM audio from the microphone without blocking the capture thread."""
         loop = asyncio.get_running_loop()
         timeout_sec = float(getattr(config, "CONVERSATION_TIMEOUT_SEC", 45.0))
         muted_event = getattr(self.window, "muted", None)
 
+        def _enqueue_audio(data: bytes) -> None:
+            if self._audio_tx_q.full():
+                try:
+                    self._audio_tx_q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                self._audio_tx_q.put_nowait(data)
+            except asyncio.QueueFull:
+                pass
+
         def _read_stream() -> None:
             ambient = get_ambient_threshold()
-            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 4.0)), 750.0)
+            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 4.0)), 550.0)
+            speech_thresh = max(ambient, 120.0)
             barge_hits = 0
+            was_speaking = False
 
             with open_input_stream(_MIC_CHUNK_SAMPLES) as stream:
                 while not self.stop_event.is_set() and not self._session_done.is_set():
@@ -184,8 +209,6 @@ class LiveVoiceSession:
                     if muted_event is not None and muted_event.is_set():
                         continue
 
-                    # Echo gate: while Jarvis is speaking, suppress speaker echo
-                    # while allowing user barge-in (>= 750 RMS / 4x ambient for ~150ms).
                     now_mono = time.monotonic()
                     if self._is_model_speaking and now_mono > (self._speaking_until + 1.0) and self._playback_q.empty():
                         self._is_model_speaking = False
@@ -199,9 +222,8 @@ class LiveVoiceSession:
                             barge_hits += 1
                         else:
                             barge_hits = 0
-                        if barge_hits < 3:
+                        if barge_hits < 7:
                             continue
-                        # Instant local barge-in: clear playback buffer immediately
                         _drain_queue(self._playback_q)
                         self._is_model_speaking = False
                         self._speaking_until = 0.0
@@ -209,37 +231,49 @@ class LiveVoiceSession:
                     else:
                         barge_hits = 0
 
-                    if rms > max(ambient, 250.0):
-                        self._last_activity = time.monotonic()
+                    if rms > speech_thresh:
+                        self._last_activity = now_mono
+                        was_speaking = True
+                    elif was_speaking:
+                        was_speaking = False
+                        self._speech_end_ts = now_mono
+                        self._turn_rx_logged = False
+                        self._turn_play_logged = False
 
-                    if (time.monotonic() - self._last_activity) > timeout_sec:
+                    if (now_mono - self._last_activity) > timeout_sec:
                         self._outcome = "standby"
                         loop.call_soon_threadsafe(self._session_done.set)
                         break
 
                     pcm_bytes = pcm.astype(np.int16, copy=False).tobytes()
-                    fut = asyncio.run_coroutine_threadsafe(
-                        session.send_realtime_input(
-                            audio=types.Blob(
-                                data=pcm_bytes,
-                                mime_type=f"audio/pcm;rate={_LIVE_INPUT_RATE}",
-                            )
-                        ),
-                        loop,
-                    )
-                    try:
-                        fut.result(timeout=5.0)
-                    except TimeoutError:
-                        logger.debug("Mic audio send timed out; continuing.")
-                        continue
-                    except Exception as exc:
-                        logger.warning("Mic audio send failed (%s); ending live session.", exc)
-                        break
+                    loop.call_soon_threadsafe(_enqueue_audio, pcm_bytes)
 
+        async def _audio_sender() -> None:
+            while not self.stop_event.is_set() and not self._session_done.is_set():
+                try:
+                    pcm_bytes = await asyncio.wait_for(self._audio_tx_q.get(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    continue
+                try:
+                    await session.send_realtime_input(
+                        audio=types.Blob(
+                            data=pcm_bytes,
+                            mime_type=f"audio/pcm;rate={_LIVE_INPUT_RATE}",
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("Mic audio send failed (%s); ending live session.", exc)
+                    self._session_done.set()
+                    break
+
+        sender_task = asyncio.create_task(_audio_sender())
         try:
             await asyncio.to_thread(_read_stream)
         finally:
             self._session_done.set()
+            sender_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sender_task
 
     async def _receive_loop(self, session: Any) -> None:
         """Receives audio chunks, transcriptions, barge-in signals, and tool calls."""
@@ -323,11 +357,20 @@ class LiveVoiceSession:
                         data = getattr(inline, "data", None) if inline else None
                         if data:
                             raw_audio = bytes(data)
+                            now_rx = time.monotonic()
+                            if not self._turn_rx_logged:
+                                self._turn_rx_logged = True
+                                self._first_rx_ts = now_rx
+                                if self._speech_end_ts > 0:
+                                    logger.info(
+                                        "[Latency] speech_end->first_chunk=%.0fms",
+                                        (now_rx - self._speech_end_ts) * 1000.0,
+                                    )
                             self._is_model_speaking = True
                             chunk_sec = len(raw_audio) / float(_LIVE_OUTPUT_RATE * 2)
-                            self._speaking_until = max(self._speaking_until, time.monotonic() + chunk_sec + 0.55)
+                            self._speaking_until = max(self._speaking_until, now_rx + chunk_sec + 0.55)
                             self.window.set_state("speaking")
-                            self._last_activity = time.monotonic()
+                            self._last_activity = now_rx
                             try:
                                 self._playback_q.put_nowait(raw_audio)
                             except queue.Full:
@@ -358,8 +401,8 @@ class LiveVoiceSession:
                 samplerate=_LIVE_OUTPUT_RATE,
                 channels=1,
                 dtype="int16",
-                blocksize=0,
-                latency="high",
+                blocksize=480,
+                latency="low",
             ) as out_stream:
                 while not self.stop_event.is_set() and (not self._session_done.is_set() or not self._playback_q.empty()):
                     try:
@@ -368,6 +411,13 @@ class LiveVoiceSession:
                         continue
                     if chunk:
                         now = time.monotonic()
+                        if not self._turn_play_logged:
+                            self._turn_play_logged = True
+                            rx_to_play = (now - self._first_rx_ts) * 1000.0 if self._first_rx_ts > 0 else 0.0
+                            total_ms = (now - self._speech_end_ts) * 1000.0 if self._speech_end_ts > 0 else rx_to_play
+                            print(
+                                f"  [Latency] first_chunk->audio_play={rx_to_play:.0f}ms | total_reply_latency={total_ms:.0f}ms"
+                            )
                         self._last_activity = now
                         # Keep echo gate active for chunk duration + 450ms room decay
                         chunk_sec = len(chunk) / float(_LIVE_OUTPUT_RATE * 2)

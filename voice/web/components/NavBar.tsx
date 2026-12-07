@@ -22,6 +22,7 @@ export default function NavBar() {
   const setIsFullscreen = useJarvisStore((s) => s.setIsFullscreen);
   const [timeStr, setTimeStr] = useState("");
   const [isCompact, setIsCompact] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
     const updateTime = () => {
@@ -52,7 +53,12 @@ export default function NavBar() {
   };
 
   const handleMaximize = async () => {
-    await callPywebview("maximize");
+    const mx = await callPywebview<boolean>("maximize");
+    if (typeof mx === "boolean") {
+      setIsMaximized(mx);
+    } else {
+      setIsMaximized((v) => !v);
+    }
   };
 
   const handleToggleSize = async () => {
@@ -121,11 +127,11 @@ export default function NavBar() {
         </button>
 
         <button
-          className={styles.iconBtn}
-          title="Maximize Window"
+          className={`${styles.iconBtn} ${isMaximized ? styles.activeControl : ""}`}
+          title={isMaximized ? "Restore Window" : "Maximize Window"}
           onClick={handleMaximize}
         >
-          🗖
+          {isMaximized ? "❐" : "🗖"}
         </button>
 
         <button

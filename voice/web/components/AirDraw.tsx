@@ -20,11 +20,62 @@ interface CursorState extends Point {
   drawing: boolean;
 }
 
+type BrushStyle = "neon" | "marker" | "rainbow";
+type ShapeKind = "free" | "line" | "rect" | "circle";
+
 interface Stroke {
   points: Point[];
   color: string;
   size: number;
   erase: boolean;
+  style?: BrushStyle;
+  shape?: ShapeKind;
+}
+
+class OneEuroAxis {
+  private xPrev: number | null = null;
+  private dxPrev = 0;
+  private tPrev = 0;
+
+  filter(x: number, tSec: number, minCutoff = 1.8, beta = 8.0, dCutoff = 1.0): number {
+    if (this.xPrev === null) {
+      this.xPrev = x;
+      this.tPrev = tSec;
+      return x;
+    }
+    const dt = Math.max(1e-3, Math.min(0.2, tSec - this.tPrev));
+    this.tPrev = tSec;
+    const alpha = (cutoff: number) => {
+      const tau = 1.0 / (2 * Math.PI * cutoff);
+      return 1.0 / (1.0 + tau / dt);
+    };
+    const dx = (x - this.xPrev) / dt;
+    const aD = alpha(dCutoff);
+    const dxHat = aD * dx + (1 - aD) * this.dxPrev;
+    this.dxPrev = dxHat;
+    const cutoff = minCutoff + beta * Math.abs(dxHat);
+    const aX = alpha(cutoff);
+    const xHat = aX * x + (1 - aX) * this.xPrev;
+    this.xPrev = xHat;
+    return xHat;
+  }
+}
+
+function smoothChaikin(pts: Point[], iterations = 2): Point[] {
+  if (pts.length < 3) return pts;
+  let curr = pts;
+  for (let it = 0; it < iterations; it++) {
+    const next: Point[] = [curr[0]];
+    for (let i = 0; i < curr.length - 1; i++) {
+      const p0 = curr[i];
+      const p1 = curr[i + 1];
+      next.push({ x: p0.x * 0.75 + p1.x * 0.25, y: p0.y * 0.75 + p1.y * 0.25 });
+      next.push({ x: p0.x * 0.25 + p1.x * 0.75, y: p0.y * 0.25 + p1.y * 0.75 });
+    }
+    next.push(curr[curr.length - 1]);
+    curr = next;
+  }
+  return curr;
 }
 
 const COLORS = [
@@ -47,6 +98,8 @@ export default function AirDraw() {
   const [mirrorCam, setMirrorCam] = useState(false);
   const [drawEnabled, setDrawEnabled] = useState(true);
   const [drawMode, setDrawMode] = useState<"auto" | "pinch">("auto");
+  const [brushStyle, setBrushStyle] = useState<BrushStyle>("neon");
+  const [shapeKind, setShapeKind] = useState<ShapeKind>("free");
   const [color, setColor] = useState("#38bdf8");
   const [brushSize, setBrushSize] = useState(6);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
@@ -57,15 +110,20 @@ export default function AirDraw() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const activeHandStrokesRef = useRef<Map<string, Stroke>>(new Map());
+  const handDrawHitsRef = useRef<Map<string, number>>(new Map());
   const handMissCountRef = useRef<Map<string, number>>(new Map());
   const activeMouseStrokeRef = useRef<Stroke | null>(null);
-  const smoothPtsRef = useRef<Map<string, Point>>(new Map());
+  const euroFiltersRef = useRef<Map<string, { fx: OneEuroAxis; fy: OneEuroAxis; last?: Point }>>(new Map());
   const mirrorRef = useRef(mirrorCam);
   mirrorRef.current = mirrorCam;
   const drawEnabledRef = useRef(drawEnabled);
   drawEnabledRef.current = drawEnabled;
   const drawModeRef = useRef(drawMode);
   drawModeRef.current = drawMode;
+  const brushStyleRef = useRef(brushStyle);
+  brushStyleRef.current = brushStyle;
+  const shapeKindRef = useRef(shapeKind);
+  shapeKindRef.current = shapeKind;
 
   const colorRef = useRef(color);
   colorRef.current = color;
@@ -93,33 +151,77 @@ export default function AirDraw() {
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
+      const style = s.style ?? "neon";
+      const shape = s.shape ?? "free";
+
+      let strokePaint: string | CanvasGradient = s.color;
+      if (!s.erase && style === "rainbow" && s.points.length >= 2) {
+        const first = s.points[0];
+        const last = s.points[s.points.length - 1];
+        const grad = ctx.createLinearGradient(first.x * w, first.y * h, last.x * w, last.y * h);
+        grad.addColorStop(0, "#38bdf8");
+        grad.addColorStop(0.25, "#a855f7");
+        grad.addColorStop(0.5, "#ec4899");
+        grad.addColorStop(0.75, "#facc15");
+        grad.addColorStop(1, "#4ade80");
+        strokePaint = grad;
+      }
+
       if (s.erase) {
         ctx.globalCompositeOperation = "destination-out";
         ctx.strokeStyle = "rgba(0,0,0,1)";
         ctx.lineWidth = s.size * 3.2;
       } else {
         ctx.globalCompositeOperation = "source-over";
-        ctx.strokeStyle = s.color;
+        ctx.strokeStyle = strokePaint;
         ctx.lineWidth = s.size;
-        ctx.shadowColor = s.color;
-        ctx.shadowBlur = 10;
+        if (style === "neon" || style === "rainbow") {
+          ctx.shadowColor = style === "rainbow" ? "#a855f7" : s.color;
+          ctx.shadowBlur = 14;
+        }
       }
 
-      ctx.beginPath();
-      const p0 = s.points[0];
-      ctx.moveTo(p0.x * w, p0.y * h);
-      if (s.points.length === 1) {
-        ctx.lineTo(p0.x * w + 0.1, p0.y * h + 0.1);
-      } else {
-        for (let i = 1; i < s.points.length - 1; i++) {
-          const xc = ((s.points[i].x + s.points[i + 1].x) / 2) * w;
-          const yc = ((s.points[i].y + s.points[i + 1].y) / 2) * h;
-          ctx.quadraticCurveTo(s.points[i].x * w, s.points[i].y * h, xc, yc);
+      const drawPath = () => {
+        ctx.beginPath();
+        const p0 = s.points[0];
+        const pEnd = s.points[s.points.length - 1];
+        if (shape === "line" && s.points.length >= 2) {
+          ctx.moveTo(p0.x * w, p0.y * h);
+          ctx.lineTo(pEnd.x * w, pEnd.y * h);
+        } else if (shape === "rect" && s.points.length >= 2) {
+          ctx.rect(p0.x * w, p0.y * h, (pEnd.x - p0.x) * w, (pEnd.y - p0.y) * h);
+        } else if (shape === "circle" && s.points.length >= 2) {
+          const r = Math.hypot((pEnd.x - p0.x) * w, (pEnd.y - p0.y) * h);
+          ctx.arc(p0.x * w, p0.y * h, r, 0, Math.PI * 2);
+        } else {
+          const curvePts = s.erase ? s.points : smoothChaikin(s.points, 2);
+          const cp0 = curvePts[0];
+          ctx.moveTo(cp0.x * w, cp0.y * h);
+          if (curvePts.length === 1) {
+            ctx.lineTo(cp0.x * w + 0.1, cp0.y * h + 0.1);
+          } else {
+            for (let i = 1; i < curvePts.length - 1; i++) {
+              const xc = ((curvePts[i].x + curvePts[i + 1].x) / 2) * w;
+              const yc = ((curvePts[i].y + curvePts[i + 1].y) / 2) * h;
+              ctx.quadraticCurveTo(curvePts[i].x * w, curvePts[i].y * h, xc, yc);
+            }
+            const last = curvePts[curvePts.length - 1];
+            ctx.lineTo(last.x * w, last.y * h);
+          }
         }
-        const last = s.points[s.points.length - 1];
-        ctx.lineTo(last.x * w, last.y * h);
-      }
+      };
+
+      drawPath();
       ctx.stroke();
+
+      // Viral-Reels style bright inner core for neon strokes
+      if (!s.erase && style === "neon") {
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+        ctx.lineWidth = Math.max(1.2, s.size * 0.35);
+        drawPath();
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }, []);
@@ -144,7 +246,7 @@ export default function AirDraw() {
     return () => ro.disconnect();
   }, [redrawCanvas]);
 
-  // Enable HD camera & hand tracking (pause face tracking & media gesture actions while drawing)
+  // Enable HD camera & hand tracking (keep face tracking & media gesture actions off while drawing)
   useEffect(() => {
     callPywebview("set_vision_options", {
       camera_enabled: true,
@@ -159,7 +261,6 @@ export default function AirDraw() {
         face_tracking_enabled: true,
         preview_hd: false,
         show_tracing: true,
-        gesture_actions_enabled: true,
       });
     };
   }, []);
@@ -178,7 +279,8 @@ export default function AirDraw() {
         }
         activeHandStrokesRef.current.delete(key);
       }
-      smoothPtsRef.current.delete(key);
+      handDrawHitsRef.current.delete(key);
+      euroFiltersRef.current.delete(key);
     };
 
     const poll = async () => {
@@ -215,27 +317,37 @@ export default function AirDraw() {
             x: mirrorRef.current ? 1 - rawX : rawX,
             y: Math.max(0, Math.min(1, Number(ptr.tip_xy[1]))),
           };
-          const prev = smoothPtsRef.current.get(key);
-          let smoothed = rawPt;
-          if (prev) {
-            const delta = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
-            if (delta < 0.0025) {
-              smoothed = prev;
-            } else {
-              const alpha = delta > 0.03 ? 0.62 : 0.28;
-              smoothed = {
-                x: prev.x * (1 - alpha) + rawPt.x * alpha,
-                y: prev.y * (1 - alpha) + rawPt.y * alpha,
-              };
-            }
+          let pair = euroFiltersRef.current.get(key);
+          if (!pair) {
+            pair = { fx: new OneEuroAxis(), fy: new OneEuroAxis() };
+            euroFiltersRef.current.set(key, pair);
           }
-          smoothPtsRef.current.set(key, smoothed);
+          const tSec = performance.now() / 1000;
+          const filtered: Point = {
+            x: pair.fx.filter(rawPt.x, tSec),
+            y: pair.fy.filter(rawPt.y, tSec),
+          };
+          const smoothed =
+            pair.last && Math.hypot(filtered.x - pair.last.x, filtered.y - pair.last.y) < 0.002
+              ? pair.last
+              : filtered;
+          pair.last = smoothed;
 
           const wantsDraw =
             drawModeRef.current === "pinch"
               ? Boolean(ptr.pinching)
-              : Boolean(ptr.pinching) || ptr.gesture === "POINTING" || ptr.gesture === "PEACE";
-          const isPtrDrawing = drawEnabledRef.current && wantsDraw;
+              : ptr.gesture === "POINTING";
+          const drawActive = drawEnabledRef.current && wantsDraw;
+
+          // 2-frame draw-start hysteresis prevents accidental dots from depth jitter
+          let isPtrDrawing = false;
+          if (drawActive) {
+            const hits = (handDrawHitsRef.current.get(key) ?? 0) + 1;
+            handDrawHitsRef.current.set(key, hits);
+            isPtrDrawing = activeHandStrokesRef.current.has(key) || hits >= 2;
+          } else {
+            handDrawHitsRef.current.set(key, 0);
+          }
           nextCursors.push({ ...smoothed, key, drawing: isPtrDrawing });
 
           if (isPtrDrawing) {
@@ -247,27 +359,31 @@ export default function AirDraw() {
                 color: colorRef.current,
                 size: sizeRef.current,
                 erase: toolRef.current === "eraser",
+                style: brushStyleRef.current,
+                shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
               };
               activeHandStrokesRef.current.set(key, stroke);
               needsRedraw = true;
             } else {
               const last = stroke.points[stroke.points.length - 1];
               const stepDist = Math.hypot(smoothed.x - last.x, smoothed.y - last.y);
-              if (stepDist > 0.08) {
+              if (stepDist > 0.22) {
                 commitHandStroke(key);
                 activeHandStrokesRef.current.set(key, {
                   points: [smoothed],
                   color: colorRef.current,
                   size: sizeRef.current,
                   erase: toolRef.current === "eraser",
+                  style: brushStyleRef.current,
+                  shape: toolRef.current === "eraser" ? "free" : shapeKindRef.current,
                 });
                 needsRedraw = true;
-              } else if (stepDist >= 0.0025) {
+              } else if (stepDist >= 0.004) {
                 stroke.points.push(smoothed);
                 needsRedraw = true;
               }
             }
-          } else if (!drawEnabledRef.current || ptr.gesture === "OPEN_PALM" || ptr.gesture === "FIST" || drawModeRef.current === "pinch") {
+          } else if (!drawEnabledRef.current || ptr.gesture === "PEACE" || ptr.gesture === "OPEN_PALM" || ptr.gesture === "FIST" || drawModeRef.current === "pinch") {
             handMissCountRef.current.set(key, 0);
             if (activeHandStrokesRef.current.has(key)) {
               commitHandStroke(key);
@@ -276,7 +392,7 @@ export default function AirDraw() {
           } else {
             const misses = (handMissCountRef.current.get(key) ?? 0) + 1;
             handMissCountRef.current.set(key, misses);
-            if (misses >= 3 && activeHandStrokesRef.current.has(key)) {
+            if (misses >= 8 && activeHandStrokesRef.current.has(key)) {
               commitHandStroke(key);
               needsRedraw = true;
             }
@@ -288,16 +404,16 @@ export default function AirDraw() {
           if (!seenKeys.has(existingKey)) {
             const misses = (handMissCountRef.current.get(existingKey) ?? 0) + 1;
             handMissCountRef.current.set(existingKey, misses);
-            if (misses >= 3) {
+            if (misses >= 8) {
               commitHandStroke(existingKey);
               handMissCountRef.current.delete(existingKey);
               needsRedraw = true;
             }
           }
         }
-        for (const existingKey of Array.from(smoothPtsRef.current.keys())) {
+        for (const existingKey of Array.from(euroFiltersRef.current.keys())) {
           if (!seenKeys.has(existingKey)) {
-            smoothPtsRef.current.delete(existingKey);
+            euroFiltersRef.current.delete(existingKey);
           }
         }
 
@@ -337,6 +453,8 @@ export default function AirDraw() {
       color,
       size: brushSize,
       erase: tool === "eraser",
+      style: brushStyle,
+      shape: tool === "eraser" ? "free" : shapeKind,
     };
     redrawCanvas();
   };
@@ -502,8 +620,44 @@ export default function AirDraw() {
           </button>
 
           <button
+            onClick={() =>
+              setBrushStyle((b) => (b === "neon" ? "rainbow" : b === "rainbow" ? "marker" : "neon"))
+            }
+            title="Cycle brush style: NEON / RAINBOW / MARKER"
+            style={{
+              fontSize: "11px",
+              padding: "4px 10px",
+              borderRadius: "6px",
+              border: "1px solid rgba(168,85,247,0.6)",
+              background: brushStyle === "rainbow" ? "rgba(88,28,135,0.55)" : "rgba(15,23,42,0.7)",
+              color: "#e9d5ff",
+              cursor: "pointer",
+            }}
+          >
+            FX: {brushStyle.toUpperCase()}
+          </button>
+
+          <button
+            onClick={() =>
+              setShapeKind((s) => (s === "free" ? "line" : s === "line" ? "rect" : s === "rect" ? "circle" : "free"))
+            }
+            title="Cycle shape: FREEHAND / LINE / RECT / CIRCLE"
+            style={{
+              fontSize: "11px",
+              padding: "4px 10px",
+              borderRadius: "6px",
+              border: "1px solid rgba(56,189,248,0.45)",
+              background: shapeKind !== "free" ? "rgba(14,116,144,0.45)" : "rgba(15,23,42,0.7)",
+              color: "#e2e8f0",
+              cursor: "pointer",
+            }}
+          >
+            {shapeKind === "free" ? "FREEHAND" : shapeKind.toUpperCase()}
+          </button>
+
+          <button
             onClick={() => setDrawMode((m) => (m === "auto" ? "pinch" : "auto"))}
-            title="AUTO: Point / 2-Finger / Pinch | PINCH: Draw only when pinching thumb & index"
+            title="1-FINGER: Point to Draw, 2 Fingers (Peace) to Lift Pen | PINCH: Pinch thumb & index to Draw"
             style={{
               fontSize: "11px",
               padding: "4px 10px",
@@ -514,7 +668,7 @@ export default function AirDraw() {
               cursor: "pointer",
             }}
           >
-            {drawMode === "pinch" ? "MODE: PINCH" : "MODE: AUTO"}
+            {drawMode === "pinch" ? "MODE: PINCH" : "MODE: 1-FINGER"}
           </button>
 
           <button
@@ -695,7 +849,7 @@ export default function AirDraw() {
         >
           {drawMode === "pinch"
             ? "🤏 PINCH (Thumb+Index): Draw | Open Fingers: Lift Pen | Mouse: Draw"
-            : "☝️/✌️/🤏 Point, 2-Finger or Pinch: Draw | 🖐 Open Palm / ✊ Fist: Lift Pen | Mouse: Draw"}
+            : "☝️ 1 Finger (Point): Draw (1 or 2 hands) | ✌️ 2 Fingers (Peace): Lift Pen | Mouse: Draw"}
         </div>
       </div>
     </div>

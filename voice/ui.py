@@ -124,6 +124,7 @@ class _Api:
         self._muted_event = muted_event
         self._window_wrapper = window_wrapper
         self._is_fullscreen = False
+        self._is_maximized = False
 
     def close(self) -> None:
         self._window.destroy()
@@ -134,11 +135,17 @@ class _Api:
         except Exception:
             pass
 
-    def maximize(self) -> None:
+    def maximize(self) -> bool:
         try:
-            self._window.maximize()
+            if self._is_maximized:
+                self._window.restore()
+                self._is_maximized = False
+            else:
+                self._window.maximize()
+                self._is_maximized = True
+            return self._is_maximized
         except Exception:
-            pass
+            return self._is_maximized
 
     def toggle_fullscreen(self) -> bool:
         try:

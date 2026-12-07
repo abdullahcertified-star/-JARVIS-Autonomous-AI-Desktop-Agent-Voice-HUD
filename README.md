@@ -202,14 +202,15 @@ JARVIS includes a floating desktop HUD featuring a Next.js/Three.js interactive 
 
 ---
 
-### Multimodal HCI, Live Camera QA & Spatial AR Game (`vision_cam/`)
-- **Gemini Live API Real-Time Voice & Vision**: Bidirectional WebSocket PCM audio + 1 FPS camera streaming (`voice/live_session.py`) with server-side VAD, native tool calling across all 58 tools, and echo-gated barge-in interruption (with automatic fallback to local Whisper + Edge-TTS).
+### Multimodal HCI, Live Camera QA, Spatial AR Game & Air Draw (`vision_cam/`)
+- **Gemini Live API Real-Time Voice & Vision**: Bidirectional WebSocket `20ms` non-blocking 16kHz PCM audio + 1 FPS camera streaming (`voice/live_session.py`) with `Orus` voice, `thinking_budget=0`, `350ms` high-sensitivity VAD, 24kHz low-latency playback, `[Latency]` timing logs, native tool calling across all 58 tools, and echo-gated barge-in interruption (with automatic fallback to local Whisper + Edge-TTS).
 - **Zero-Buffer Phone Camera & Webcam Support (`vision_cam/capture.py`, `vision_cam/camera_probe.py`)**: Works with local webcams or Android phones over USB Debugging (`adb forward tcp:4747 tcp:4747` via DroidCam) using a zero-buffer HTTP MJPEG reader, studio brightness enhancement, and configurable mirroring (`JARVIS_CAMERA_MIRROR`).
 - **Full-Res Camera Object QA (`actions/vision.py`)**: Asking *"Jarvis, what is this?"* while the camera is active routes directly to the full-resolution live camera frame instead of a desktop screenshot.
-- **Hand Gestures, Movements & Pointing Ray (`vision_cam/gestures.py`)**: MediaPipe `HandLandmarker` (up to 2 hands) recognizing `OPEN_PALM`, `FIST`, `POINTING` (with ray + target reticle), `PINCH`, `OK`, `THUMBS_UP`, `THUMBS_DOWN`, `PEACE`, `ROCK`, `CALL_ME`, plus `SWIPE_LEFT/RIGHT/UP/DOWN` and `WAVE`.
+- **Hand Gestures, Movements & 2-Hand 3D Pointing (`vision_cam/gestures.py`)**: MediaPipe `HandLandmarker` (up to 2 hands) with 3D landmark distances recognizing `OPEN_PALM`, `FIST`, `POINTING` (with ray + target reticle), `PINCH`, `OK`, `THUMBS_UP`, `THUMBS_DOWN`, `PEACE`, `ROCK`, `CALL_ME`, plus `SWIPE_LEFT/RIGHT/UP/DOWN` and `WAVE`.
+- **Air Draw Mode (`voice/web/components/AirDraw.tsx`)**: Full-screen AR air canvas powered by a 40Hz `/vision.status` stream, One-Euro adaptive jitter filtering, Chaikin spline smoothing, 1- or 2-hand `1-FINGER` / `PINCH` drawing, `NEON` / `RAINBOW` / `MARKER` brushes, `FREEHAND` / `LINE` / `RECT` / `CIRCLE` shapes, `MIRROR` toggle, `UNDO` / `CLEAR`, and `SAVE PNG` export.
 - **Eye Gaze & Facial Expressions (`vision_cam/face_eye.py`)**: MediaPipe `FaceLandmarker` tracking iris gaze (`CENTER`, `LEFT`, `RIGHT`, `UP`, `DOWN`, dwell time) and expressions (`NEUTRAL`, `HAPPY`, `SAD`, `CRYING`, `ANGRY`, `SURPRISED`, `CONFUSED`, `TIRED`, `WINK_LEFT/RIGHT`).
 - **Spatial AR Room Game (`vision_cam/ar_scanner.py`, `voice/web/components/ARGame.tsx`)**: Scans the physical room via your camera to map open spawn zones and obstacles, then lets you aim and shoot AR targets using hand pointing + pinch/fist gestures or mouse clicks over the live `/vision.mjpeg` feed.
-- **Live HUD Camera Panel (`voice/web/`, `voice/ui.py`)**: Streams live MJPEG over `/vision.mjpeg` into an expandable corner/HD widget with `CAM`, `HANDS`, `FACE/EYE`, `TRACING`, and `ACTIONS` toggles.
+- **Live HUD Camera Panel (`voice/web/`, `voice/ui.py`)**: Streams live MJPEG over `/vision.mjpeg` into an expandable corner/HD widget with `CAM`, `HANDS`, `FACE/EYE`, `TRACING`, and `ACTIONS` toggles (with `ACTIONS` off by default to prevent accidental media triggers).
 
 ---
 
@@ -228,7 +229,7 @@ scanner/                Windows filesystem, Start Menu, Registry, and Store app 
 search/                 RapidFuzz indexing over installed applications
 vision_cam/             Isolated Multimodal HCI & AR Scanner (capture, probe, gestures, face_eye, fusion, ar_scanner, runtime)
 voice/                  Voice client: Gemini Live API, wake word, Whisper STT, TTS, and pywebview HUD
-  web/                  Next.js 16 + Three.js holographic particle orb, live Vision Cam HUD & AR Game
+  web/                  Next.js 16 + Three.js holographic orb, Vision Cam HUD, AR Game & Air Draw
 tests/                  Pytest suite (202 automated unit and integration tests)
 ```
 
