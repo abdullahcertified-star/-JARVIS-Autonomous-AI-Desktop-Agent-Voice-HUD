@@ -53,3 +53,14 @@ def test_live_session_falls_back_without_api_key(monkeypatch) -> None:
     stop_event = threading.Event()
     outcome = live_session.run_live_session(window, stop_event)
     assert outcome == "fallback"
+
+
+def test_invoke_tool_adapts_kwarg_aliases() -> None:
+    def fake_exec(request: str, confirmed: bool = False) -> str:
+        return f"exec:{request}:{confirmed}"
+
+    def fake_drive(letter: str) -> str:
+        return f"drive:{letter}"
+
+    assert live_session._invoke_tool(fake_exec, {"command": "cmd"}) == "exec:cmd:False"
+    assert live_session._invoke_tool(fake_drive, {"drive": "D"}) == "drive:D"

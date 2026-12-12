@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import queue
 import threading
@@ -58,6 +59,50 @@ _LIVE_SYSTEM_INSTRUCTION = (
 )
 
 SessionOutcome = Literal["standby", "terminate", "fallback"]
+
+
+_KWARG_ALIASES: dict[str, tuple[str, ...]] = {
+    "request": ("command", "cmd", "query", "prompt", "text"),
+    "letter": ("drive", "drive_letter"),
+    "app_name": ("app", "name", "target", "application"),
+    "app": ("app_name", "name", "target", "application"),
+    "query": ("q", "search", "topic", "text"),
+    "url": ("link", "site", "website"),
+    "path": ("file", "filepath", "folder", "dir", "directory"),
+}
+
+
+def _invoke_tool(fn: Any, args: dict[str, Any]) -> Any:
+    """Calls a JARVIS tool, adapting common Live API kwarg aliases to fn's signature."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(**args)
+
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(**args)
+
+    bound: dict[str, Any] = {k: v for k, v in args.items() if k in params}
+    for pname, param in params.items():
+        if pname in bound:
+            continue
+        for alias in _KWARG_ALIASES.get(pname, ()):
+            if alias in args:
+                bound[pname] = args[alias]
+                break
+
+    # Fallback: if fn has 1 required parameter and it's still missing, bind the first unused arg
+    required = [
+        pname
+        for pname, p in params.items()
+        if p.default is inspect.Parameter.empty
+        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    ]
+    if len(required) == 1 and required[0] not in bound and len(args) == 1:
+        bound[required[0]] = next(iter(args.values()))
+
+    return fn(**bound)
 
 
 def build_tool_map() -> dict[str, Any]:
@@ -155,7 +200,7 @@ class LiveVoiceSession:
                 output = f"Unknown tool: {name}"
             else:
                 try:
-                    result = await asyncio.wait_for(asyncio.to_thread(fn, **args), timeout=15.0)
+                    result = await asyncio.wait_for(asyncio.to_thread(_invoke_tool, fn, args), timeout=15.0)
                     output = str(result)
                 except asyncio.TimeoutError:
                     logger.warning("Live tool '%s' timed out after 15s", name)
