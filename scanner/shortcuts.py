@@ -5,11 +5,16 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 
-import win32com.client
+try:
+    import win32com.client  # type: ignore[import-untyped]
+except ImportError:
+    win32com = None  # type: ignore[assignment]
 
 
 @functools.lru_cache(maxsize=1)
 def _shell():
+    if win32com is None:
+        return None
     return win32com.client.Dispatch("WScript.Shell")
 
 

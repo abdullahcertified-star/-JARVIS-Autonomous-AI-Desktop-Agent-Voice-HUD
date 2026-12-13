@@ -1,0 +1,8 @@
+.venv/
+.env
+node_modules/
+voice/web/node_modules/
+voice/web/.next/
+__pycache__/
+logs/
+screenshots/

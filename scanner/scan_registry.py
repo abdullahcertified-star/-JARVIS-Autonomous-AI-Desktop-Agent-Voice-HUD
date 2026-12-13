@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
-import winreg
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
 
 from scanner.filters import is_noise_exe
 from scanner.models import AppEntry
@@ -13,11 +16,13 @@ UNINSTALL_KEYS = [
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
 ]
-HIVES = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+HIVES = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE) if winreg is not None else ()
 
 
 def _scan_app_paths() -> list[AppEntry]:
     """Every entry under 'App Paths' -> its target exe."""
+    if winreg is None:
+        return []
     entries: list[AppEntry] = []
 
     for hive in HIVES:

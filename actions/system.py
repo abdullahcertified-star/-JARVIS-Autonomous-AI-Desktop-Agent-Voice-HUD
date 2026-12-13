@@ -14,10 +14,19 @@ import subprocess
 import time
 from typing import Any
 
-import comtypes
-import keyboard as kb
+try:
+    import comtypes
+except ImportError:
+    comtypes = None  # type: ignore[assignment]
+try:
+    import keyboard as kb
+except ImportError:
+    kb = None  # type: ignore[assignment]
 import psutil
-from pycaw.pycaw import AudioUtilities
+try:
+    from pycaw.pycaw import AudioUtilities
+except ImportError:
+    AudioUtilities = None  # type: ignore[assignment]
 
 import config
 from dispatcher import register

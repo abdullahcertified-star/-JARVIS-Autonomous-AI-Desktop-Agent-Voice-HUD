@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import keyboard as kb
+try:
+    import keyboard as kb
+except ImportError:
+    kb = None  # type: ignore[assignment]
 
 from dispatcher import register
 from utils.helpers import fail, ok

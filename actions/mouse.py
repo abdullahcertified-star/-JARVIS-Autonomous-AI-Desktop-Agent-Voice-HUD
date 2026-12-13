@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import mouse as ms
+try:
+    import mouse as ms
+except ImportError:
+    ms = None  # type: ignore[assignment]
 
 from dispatcher import register
 from utils.helpers import fail, ok

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import pyperclip
+try:
+    import pyperclip
+except ImportError:
+    pyperclip = None  # type: ignore[assignment]
 
 from dispatcher import register
 from utils.helpers import fail, ok
