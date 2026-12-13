@@ -23,6 +23,7 @@ export default function NavBar() {
   const [timeStr, setTimeStr] = useState("");
   const [isCompact, setIsCompact] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [voiceSpeed, setVoiceSpeed] = useState(1.0);
 
   useEffect(() => {
     const updateTime = () => {
@@ -42,6 +43,21 @@ export default function NavBar() {
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  useEffect(() => {
+    callPywebview<number>("get_voice_speed").then((s) => {
+      if (typeof s === "number" && !Number.isNaN(s)) setVoiceSpeed(s);
+    });
+  }, []);
+
+  const handleCycleVoiceSpeed = async () => {
+    const speeds = [0.85, 1.0, 1.15, 1.3, 1.5];
+    const idx = speeds.findIndex((s) => Math.abs(s - voiceSpeed) < 0.05);
+    const next = speeds[(idx + 1) % speeds.length];
+    setVoiceSpeed(next);
+    const saved = await callPywebview<number>("set_voice_speed", next);
+    if (typeof saved === "number" && !Number.isNaN(saved)) setVoiceSpeed(saved);
+  };
 
   const handleToggleFullscreen = async () => {
     const fs = await callPywebview<boolean>("toggle_fullscreen");
@@ -102,6 +118,15 @@ export default function NavBar() {
       </nav>
 
       <div className={styles.controls}>
+        <button
+          className={styles.iconBtn}
+          title={`Voice Speed: ${voiceSpeed.toFixed(2)}x (click to change)`}
+          onClick={handleCycleVoiceSpeed}
+          style={{ width: "auto", padding: "0 7px", fontSize: "10px", fontFamily: "monospace" }}
+        >
+          ⚡{voiceSpeed === 1 ? "1x" : `${voiceSpeed}x`}
+        </button>
+
         <button
           className={`${styles.iconBtn} ${muted ? styles.muted : ""}`}
           title={muted ? "Unmute Microphone" : "Mute Microphone"}

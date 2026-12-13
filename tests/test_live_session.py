@@ -64,3 +64,16 @@ def test_invoke_tool_adapts_kwarg_aliases() -> None:
 
     assert live_session._invoke_tool(fake_exec, {"command": "cmd"}) == "exec:cmd:False"
     assert live_session._invoke_tool(fake_drive, {"drive": "D"}) == "drive:D"
+
+
+def test_build_live_tools_is_focused_with_delegator() -> None:
+    tools = live_session.build_live_tools()
+    names = {fn.__name__ for fn in tools}
+    assert "run_desktop_task" in names
+    assert "open_app" in names
+    assert len(tools) < 30
+
+
+def test_needs_agent_fallback_detects_missed_actions() -> None:
+    assert live_session._needs_agent_fallback("open chrome", "I cannot do that right now.") is True
+    assert live_session._needs_agent_fallback("what is an API?", "An API is an interface.") is False

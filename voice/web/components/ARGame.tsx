@@ -28,6 +28,7 @@ interface TargetDrone {
 export default function ARGame() {
   const [frame, setFrame] = useState<string>("");
   const [camActive, setCamActive] = useState(false);
+  const [mirrorCam, setMirrorCam] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [zones, setZones] = useState<Zone[]>([]);
   const [obstacles, setObstacles] = useState<Obstacle[]>([]);
@@ -67,6 +68,9 @@ export default function ARGame() {
       const res = await callPywebview<{ success: boolean; frame: string; options: any; status?: any }>("get_vision_frame");
       if (!active || !res) return;
       setCamActive(Boolean(res.options?.camera_enabled));
+      if (typeof res.options?.camera_mirror === "boolean") {
+        setMirrorCam(res.options.camera_mirror);
+      }
       if (res.frame) setFrame(res.frame);
       if (res.status) {
         setGesture(res.status.gesture || "NONE");
@@ -293,6 +297,24 @@ export default function ARGame() {
           <span>SCORE: <b>{score}</b></span>
           <span>COMBO: <b>x{combo}</b></span>
           <span>TIME: <b>{timeLeft}s</b></span>
+          <button
+            onClick={() => {
+              const next = !mirrorCam;
+              setMirrorCam(next);
+              callPywebview("set_vision_options", { camera_mirror: next });
+            }}
+            style={{
+              padding: "5px 10px",
+              borderRadius: "6px",
+              border: `1px solid ${mirrorCam ? "rgba(56,189,248,0.8)" : "rgba(148,163,184,0.35)"}`,
+              background: mirrorCam ? "rgba(14,116,144,0.45)" : "rgba(15,23,42,0.7)",
+              color: "#e2e8f0",
+              cursor: "pointer",
+              fontFamily: "monospace",
+            }}
+          >
+            {mirrorCam ? "MIRROR: ON" : "MIRROR: OFF"}
+          </button>
           <button
             onClick={handleScanRoom}
             style={{

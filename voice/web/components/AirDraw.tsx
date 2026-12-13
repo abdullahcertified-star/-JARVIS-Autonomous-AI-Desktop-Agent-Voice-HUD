@@ -345,6 +345,9 @@ export default function AirDraw() {
         if (!active || !resp.ok) return;
         const res = await resp.json();
         setCamActive(Boolean(res?.camera_active));
+        if (typeof res?.camera_mirror === "boolean") {
+          setMirrorCam(res.camera_mirror);
+        }
 
         const st = res?.status;
         if (!st) return;
@@ -432,7 +435,7 @@ export default function AirDraw() {
 
             const rawX = Math.max(0, Math.min(1, Number(tgt.ptRaw[0])));
             const rawPt: Point = {
-              x: mirrorRef.current ? 1 - rawX : rawX,
+              x: rawX,
               y: Math.max(0, Math.min(1, Number(tgt.ptRaw[1]))),
             };
             let pair = euroFiltersRef.current.get(key);
@@ -896,7 +899,11 @@ export default function AirDraw() {
           </button>
 
           <button
-            onClick={() => setMirrorCam((v) => !v)}
+            onClick={() => {
+              const next = !mirrorCam;
+              setMirrorCam(next);
+              callPywebview("set_vision_options", { camera_mirror: next });
+            }}
             style={{
               fontSize: "11px",
               padding: "4px 10px",
@@ -1094,7 +1101,6 @@ export default function AirDraw() {
               width: "100%",
               height: "100%",
               objectFit: "fill",
-              transform: mirrorCam ? "scaleX(-1)" : "none",
               opacity: 0.85,
               pointerEvents: "none",
             }}

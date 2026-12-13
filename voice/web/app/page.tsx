@@ -39,6 +39,7 @@ export default function Page() {
     face_tracking_enabled: true,
     gesture_actions_enabled: true,
     show_tracing: true,
+    camera_mirror: false,
   });
 
   useEffect(() => {
@@ -232,6 +233,7 @@ export default function Page() {
                     ["face_tracking_enabled", "FACE/EYE"],
                     ["show_tracing", "TRACING"],
                     ["gesture_actions_enabled", "ACTIONS"],
+                    ["camera_mirror", "MIRROR"],
                   ] as const
                 ).map(([k, lbl]) => (
                   <button

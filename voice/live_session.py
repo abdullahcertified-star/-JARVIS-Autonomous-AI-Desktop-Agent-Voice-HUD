@@ -9,12 +9,15 @@ via agent.ALL_TOOLS.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import inspect
+import io
 import logging
 import queue
 import threading
 import time
+import wave
 from typing import Any, Literal, Optional
 
 import numpy as np
@@ -51,11 +54,12 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "You are JARVIS, Sir Abdullah's ultra-fast, action-oriented Windows desktop AI assistant.\n"
     "RULES:\n"
     "- Use available tools to execute actions on Windows instead of just explaining.\n"
+    "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- Never claim an action succeeded unless the tool output confirms it.\n"
+    "- Answer general knowledge and factual questions DIRECTLY from your own knowledge right away—only call search_web_summary when the user explicitly asks to search or asks for live/current events, news, or prices.\n"
     "- Speak in 1-2 crisp, natural sentences unless detailed explanation is requested.\n"
     "- In English: prefix successes with 'Positive sir,' and failures with 'Negative sir,'.\n"
-    "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts).\n"
-    "- Answer factual questions directly using your knowledge or search_web_summary."
+    "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts)."
 )
 
 SessionOutcome = Literal["standby", "terminate", "fallback"]
@@ -105,13 +109,78 @@ def _invoke_tool(fn: Any, args: dict[str, Any]) -> Any:
     return fn(**bound)
 
 
+_CORE_LIVE_TOOL_NAMES = {
+    "open_app",
+    "close_app",
+    "open_drive",
+    "open_url",
+    "search_google",
+    "search_youtube",
+    "set_volume",
+    "adjust_volume",
+    "media_control",
+    "set_screen_brightness",
+    "manage_desktop_window",
+    "launch_system_utility",
+    "open_windows_settings",
+    "get_system_status",
+    "set_timer",
+    "calculate",
+    "take_screenshot",
+    "describe_screen",
+    "execute_windows_command",
+}
+
+_ACTION_HINT_WORDS = (
+    "open", "close", "khol", "band", "launch", "start", "run", "play", "pause",
+    "volume", "brightness", "screenshot", "timer", "shutdown", "restart", "drive",
+    "terminal", "cmd", "powershell", "file", "folder", "delete", "create", "note",
+    "wifi", "ping", "ip", "weather", "search", "youtube", "google", "click", "type",
+)
+
+_REFUSAL_HINTS = (
+    "cannot", "can't", "unable", "sorry", "maaf", "nahi kar", "nahi ho",
+    "not able", "don't have access", "do not have access", "failed",
+)
+
+
+def run_desktop_task(task: str) -> str:
+    """Executes any complex or multi-step Windows desktop task via JARVIS's full agent."""
+    fast = agent.check_fast_path(task)
+    if fast is not None:
+        return fast
+    return agent.get_agent().chat(task)
+
+
+def _needs_agent_fallback(user_text: str, model_text: str) -> bool:
+    """Returns True if an actionable user command was missed or refused without a tool call."""
+    u = user_text.lower().strip()
+    if not u:
+        return False
+    if agent.check_fast_path(user_text) is not None:
+        return True
+    has_action = any(w in u for w in _ACTION_HINT_WORDS)
+    m = model_text.lower()
+    has_refusal = any(r in m for r in _REFUSAL_HINTS)
+    return has_action and has_refusal
+
+
+def build_live_tools() -> list[Any]:
+    """Returns a focused, non-overlapping Live toolset plus run_desktop_task delegator."""
+    core = [fn for fn in agent.ALL_TOOLS if callable(fn) and fn.__name__ in _CORE_LIVE_TOOL_NAMES]
+    core.append(run_desktop_task)
+    return core
+
+
 def build_tool_map() -> dict[str, Any]:
     """Builds a name -> callable lookup for all JARVIS agent tools."""
-    return {fn.__name__: fn for fn in agent.ALL_TOOLS if callable(fn)}
+    tools = {fn.__name__: fn for fn in agent.ALL_TOOLS if callable(fn)}
+    tools["run_desktop_task"] = run_desktop_task
+    return tools
 
 
 def build_live_config() -> types.LiveConnectConfig:
-    """Constructs the LiveConnectConfig with low-latency audio, VAD, thinking=0, and tools."""
+    """Constructs the LiveConnectConfig with low-latency audio, VAD, thinking=0, and focused tools."""
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         speech_config=types.SpeechConfig(
@@ -125,17 +194,117 @@ def build_live_config() -> types.LiveConnectConfig:
             thinking_budget=int(getattr(config, "LIVE_THINKING_BUDGET", 0)),
         ),
         system_instruction=_LIVE_SYSTEM_INSTRUCTION,
-        tools=agent.ALL_TOOLS,
+        tools=build_live_tools(),
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         realtime_input_config=types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
+                start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
                 end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
-                silence_duration_ms=int(getattr(config, "LIVE_VAD_SILENCE_MS", 350)),
-                prefix_padding_ms=int(getattr(config, "LIVE_VAD_PREFIX_PADDING_MS", 150)),
+                silence_duration_ms=int(getattr(config, "LIVE_VAD_SILENCE_MS", 300)),
+                prefix_padding_ms=int(getattr(config, "LIVE_VAD_PREFIX_PADDING_MS", 100)),
             )
         ),
     )
+
+
+_TRANSCRIBE_PROMPT = (
+    "Transcribe this exact spoken audio accurately in 1 line with NO timestamps (never write 00:00), NO speaker labels, and NO extra commentary:\n"
+    "- If spoken in Arabic: write Arabic script WITH COMPLETE Tashkeel / Harakat on every word (فَتْحَة، كَسْرَة، ضَمَّة، سُكُون، شَدَّة).\n"
+    "- If spoken in Urdu: write clean Urdu script (or Roman Urdu/Hinglish if mixed with English).\n"
+    "- If spoken in Hindi or Hinglish (Hindi/Urdu mixed with English): ALWAYS write in clean Roman Hinglish (e.g. 'Hinglish', 'kya masla hai'), NEVER Devanagari.\n"
+    "- If spoken in English: write standard English.\n"
+    "Output ONLY the transcribed text."
+)
+
+
+def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = _LIVE_INPUT_RATE) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+class _PitchPreservingStretcher:
+    """Streaming WSOLA time-stretcher that changes speech speed without shifting pitch."""
+
+    def __init__(self, win_len: int = 480, search_rad: int = 120) -> None:
+        self.win_len = win_len
+        self.hs = win_len // 2
+        self.search_rad = search_rad
+        self.win = np.hanning(win_len + 1)[:-1].astype(np.float32)
+        self._in_buf = np.empty(0, dtype=np.float32)
+        self._prev_tail: Optional[np.ndarray] = None
+        self._nom_in: float = 0.0
+
+    def reset(self) -> None:
+        self._in_buf = np.empty(0, dtype=np.float32)
+        self._prev_tail = None
+        self._nom_in = 0.0
+
+    def process(self, pcm_bytes: bytes, speed: float, flush: bool = False) -> bytes:
+        if abs(speed - 1.0) < 0.03:
+            if len(self._in_buf) > 0:
+                self.reset()
+            return pcm_bytes
+        if len(pcm_bytes) >= 2:
+            samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+            self._in_buf = np.concatenate((self._in_buf, samples)) if len(self._in_buf) else samples
+
+        if len(self._in_buf) < self.win_len:
+            if not flush:
+                return b""
+            pad = np.zeros(self.win_len - len(self._in_buf), dtype=np.float32)
+            self._in_buf = np.concatenate((self._in_buf, pad))
+
+        ha = float(self.hs) * float(speed)
+        out_blocks: list[np.ndarray] = []
+        limit = len(self._in_buf) - self.win_len if flush else len(self._in_buf) - self.win_len - self.search_rad
+
+        while int(round(self._nom_in)) <= limit:
+            nom = int(round(self._nom_in))
+            if self._prev_tail is None:
+                self._prev_tail = np.zeros(self.hs, dtype=np.float32)
+                best_pos = max(0, min(len(self._in_buf) - self.win_len, nom))
+            else:
+                lo = max(0, nom - self.search_rad)
+                hi = min(len(self._in_buf) - self.win_len, nom + self.search_rad)
+                if hi > lo and np.any(self._prev_tail):
+                    region = self._in_buf[lo : hi + self.hs]
+                    corr = np.correlate(region, self._prev_tail, mode="valid")
+                    best_pos = lo + int(np.argmax(corr))
+                else:
+                    best_pos = max(0, min(len(self._in_buf) - self.win_len, nom))
+
+            frame = self._in_buf[best_pos : best_pos + self.win_len] * self.win
+            out_blocks.append(self._prev_tail + frame[: self.hs])
+            self._prev_tail = frame[self.hs :].copy()
+            self._nom_in += ha
+
+        if flush:
+            if self._prev_tail is not None:
+                out_blocks.append(self._prev_tail)
+            self.reset()
+        else:
+            drop = max(0, int(self._nom_in) - self.search_rad - self.win_len)
+            if drop > 0:
+                self._in_buf = self._in_buf[drop:]
+                self._nom_in -= drop
+
+        if not out_blocks:
+            return b""
+        stretched = np.concatenate(out_blocks)
+        return np.clip(stretched, -32768, 32767).astype(np.int16).tobytes()
+
+
+def _resample_pcm_speed(pcm_bytes: bytes, speed: float) -> bytes:
+    """Adjusts 16-bit mono PCM playback speed while preserving natural voice pitch."""
+    if abs(speed - 1.0) < 0.03 or len(pcm_bytes) < 4:
+        return pcm_bytes
+    return _PitchPreservingStretcher().process(pcm_bytes, speed, flush=True)
 
 
 def _drain_queue(q: queue.Queue[bytes]) -> None:
@@ -161,7 +330,13 @@ class LiveVoiceSession:
         self.vision_runtime = vision_runtime
         self.tool_map = build_tool_map()
         self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=512)
+        self._pcm_ring = bytearray()
+        self._pcm_ring_lock = threading.Lock()
         self._audio_tx_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+        self._turn_pcm_lock = threading.Lock()
+        self._turn_pcm_chunks: list[bytes] = []
+        self._turn_pcm_bytes: int = 0
+        self._pre_roll_pcm: collections.deque[bytes] = collections.deque(maxlen=15)  # ~300ms pre-roll
         self._outcome: SessionOutcome = "standby"
         self._session_done = asyncio.Event()
         self._last_activity = time.monotonic()
@@ -171,6 +346,9 @@ class LiveVoiceSession:
         self._first_rx_ts: float = 0.0
         self._turn_rx_logged: bool = False
         self._turn_play_logged: bool = False
+        self._last_user_text: str = ""
+        self._turn_tool_called: bool = False
+        self._fallback_inflight: bool = False
 
     def _check_user_meta(self, text: str) -> Optional[SessionOutcome]:
         """Checks user transcript for confirmation, termination, or standby commands."""
@@ -187,6 +365,7 @@ class LiveVoiceSession:
 
     async def _execute_tool_call(self, session: Any, tool_call: Any) -> None:
         """Executes requested function calls in worker threads and returns responses."""
+        self._turn_tool_called = True
         responses: list[types.FunctionResponse] = []
         calls = getattr(tool_call, "function_calls", None) or []
 
@@ -239,8 +418,8 @@ class LiveVoiceSession:
 
         def _read_stream() -> None:
             ambient = get_ambient_threshold()
-            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 4.0)), 550.0)
-            speech_thresh = max(ambient, 120.0)
+            barge_thresh = max(ambient * float(getattr(config, "BARGE_IN_ENERGY_RATIO", 4.0)), 950.0)
+            speech_thresh = max(ambient * 1.5, 45.0)
             barge_hits = 0
             was_speaking = False
 
@@ -257,26 +436,46 @@ class LiveVoiceSession:
                     now_mono = time.monotonic()
                     if self._is_model_speaking and now_mono > (self._speaking_until + 1.0) and self._playback_q.empty():
                         self._is_model_speaking = False
+                    with self._pcm_ring_lock:
+                        ring_has_audio = len(self._pcm_ring) > 0
                     is_jarvis_speaking = (
                         self._is_model_speaking
                         or now_mono < self._speaking_until
                         or not self._playback_q.empty()
+                        or ring_has_audio
                     )
                     if is_jarvis_speaking:
                         if rms >= barge_thresh:
                             barge_hits += 1
                         else:
                             barge_hits = 0
-                        if barge_hits < 7:
+                        if barge_hits < 6:
                             continue
                         _drain_queue(self._playback_q)
+                        with self._pcm_ring_lock:
+                            self._pcm_ring.clear()
                         self._is_model_speaking = False
                         self._speaking_until = 0.0
                         self.window.set_state("listening")
                     else:
                         barge_hits = 0
 
+                    pcm_bytes = pcm.astype(np.int16, copy=False).tobytes()
+                    with self._turn_pcm_lock:
+                        if was_speaking:
+                            if self._turn_pcm_bytes < (_LIVE_INPUT_RATE * 2 * 30):
+                                self._turn_pcm_chunks.append(pcm_bytes)
+                                self._turn_pcm_bytes += len(pcm_bytes)
+                        else:
+                            self._pre_roll_pcm.append(pcm_bytes)
+
                     if rms > speech_thresh:
+                        if not was_speaking:
+                            with self._turn_pcm_lock:
+                                if not self._turn_pcm_chunks and self._pre_roll_pcm:
+                                    pre = list(self._pre_roll_pcm)
+                                    self._turn_pcm_chunks.extend(pre)
+                                    self._turn_pcm_bytes += sum(len(c) for c in pre)
                         self._last_activity = now_mono
                         was_speaking = True
                     elif was_speaking:
@@ -290,7 +489,6 @@ class LiveVoiceSession:
                         loop.call_soon_threadsafe(self._session_done.set)
                         break
 
-                    pcm_bytes = pcm.astype(np.int16, copy=False).tobytes()
                     loop.call_soon_threadsafe(_enqueue_audio, pcm_bytes)
 
         async def _audio_sender() -> None:
@@ -320,34 +518,93 @@ class LiveVoiceSession:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await sender_task
 
-    async def _receive_loop(self, session: Any) -> None:
+    async def _log_formatted_user_turn(self, client: Any, pcm_bytes: bytes, fallback_text: str) -> None:
+        """Asynchronously formats spoken transcripts (Arabic Tashkeel, Urdu, Hinglish) without hallucinating."""
+        final_text = fallback_text
+        if client is not None and len(pcm_bytes) >= int(_LIVE_INPUT_RATE * 2 * 0.15):
+            try:
+                wav_bytes = _pcm_to_wav_bytes(pcm_bytes)
+                model_id = getattr(config, "FAST_TRANSCRIBE_MODEL", "gemini-2.5-flash")
+                resp = await client.aio.models.generate_content(
+                    model=model_id,
+                    contents=[
+                        types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                        _TRANSCRIBE_PROMPT,
+                    ],
+                    config=types.GenerateContentConfig(
+                        temperature=0.0,
+                        thinking_config=types.ThinkingConfig(thinking_budget=0),
+                    ),
+                )
+                cleaned = (getattr(resp, "text", None) or "").strip()
+                if cleaned:
+                    final_text = cleaned
+            except Exception as exc:
+                logger.debug("Async turn formatter fell back to live tx: %s", exc)
+        if final_text:
+            print(f"You: {final_text}")
+            self.window.add_message("you", final_text)
+
+    async def _receive_loop(self, session: Any, client: Any = None) -> None:
         """Receives audio chunks, transcriptions, barge-in signals, and tool calls."""
         user_buf: list[str] = []
         model_buf: list[str] = []
 
-        def _flush_user() -> Optional[SessionOutcome]:
-            if not user_buf:
-                return None
-            full_text = "".join(user_buf).strip()
-            user_buf.clear()
-            if not full_text:
-                return None
-            print(f"You: {full_text}")
-            self.window.add_message("you", full_text)
-            return self._check_user_meta(full_text)
+        def _pop_turn_pcm() -> bytes:
+            with self._turn_pcm_lock:
+                if not self._turn_pcm_chunks:
+                    return b""
+                joined = b"".join(self._turn_pcm_chunks)
+                self._turn_pcm_chunks.clear()
+                self._turn_pcm_bytes = 0
+                return joined
 
-        def _flush_model() -> None:
+        async def _run_agent_fallback(user_cmd: str) -> None:
+            self._fallback_inflight = True
+            try:
+                fast = agent.check_fast_path(user_cmd)
+                result = fast if fast is not None else await asyncio.to_thread(agent.get_agent().chat, user_cmd)
+                logger.info("Fast fallback executed for %r -> %s", user_cmd, str(result)[:160])
+                if result and not self.stop_event.is_set() and not self._session_done.is_set():
+                    await session.send_client_content(
+                        turns=types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_text(
+                                    text=f"[System Fallback Executed for '{user_cmd}']: {result}. Confirm briefly to Sir Abdullah."
+                                )
+                            ],
+                        ),
+                        turn_complete=True,
+                    )
+            except Exception as exc:
+                logger.warning("Fast fallback failed for %r: %s", user_cmd, exc)
+            finally:
+                self._fallback_inflight = False
+
+        def _flush_user() -> Optional[SessionOutcome]:
+            raw_text = "".join(user_buf).strip()
+            user_buf.clear()
+            if not raw_text:
+                return None
+            self._last_user_text = raw_text
+            pcm_turn = _pop_turn_pcm()
+            asyncio.create_task(self._log_formatted_user_turn(client, pcm_turn, raw_text))
+            return self._check_user_meta(raw_text)
+
+        def _flush_model() -> str:
             if not model_buf:
-                return
+                return ""
             full_text = "".join(model_buf).strip()
             model_buf.clear()
             if not full_text:
-                return
+                return ""
             from voice.pipeline import classify_reply
 
             tone = classify_reply(full_text)
             print(f"Jarvis: {full_text}")
             self.window.add_message("jarvis", full_text, tone)
+            return full_text
 
         while not self.stop_event.is_set() and not self._session_done.is_set():
             received_any = False
@@ -367,6 +624,8 @@ class LiveVoiceSession:
 
                 if getattr(sc, "interrupted", False):
                     _drain_queue(self._playback_q)
+                    with self._pcm_ring_lock:
+                        self._pcm_ring.clear()
                     self._is_model_speaking = False
                     self._speaking_until = 0.0
                     _flush_model()
@@ -375,6 +634,8 @@ class LiveVoiceSession:
 
                 in_tx = getattr(sc, "input_transcription", None)
                 if in_tx and getattr(in_tx, "text", None):
+                    if not user_buf:
+                        self._turn_tool_called = False
                     user_buf.append(in_tx.text)
                     self._last_activity = time.monotonic()
 
@@ -425,11 +686,20 @@ class LiveVoiceSession:
                 if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
                     self._is_model_speaking = False
                     outcome = _flush_user()
-                    _flush_model()
+                    reply_txt = _flush_model()
                     if outcome:
                         self._outcome = outcome
                         self._session_done.set()
                         break
+                    if (
+                        not self._turn_tool_called
+                        and not self._fallback_inflight
+                        and self._last_user_text
+                        and _needs_agent_fallback(self._last_user_text, reply_txt)
+                    ):
+                        asyncio.create_task(_run_agent_fallback(self._last_user_text))
+                    self._last_user_text = ""
+                    self._turn_tool_called = False
                     self.window.set_state("listening")
                     self._last_activity = time.monotonic()
 
@@ -440,34 +710,79 @@ class LiveVoiceSession:
         self._session_done.set()
 
     async def _playback_loop(self) -> None:
-        """Streams 24kHz PCM audio chunks to the speaker with minimal latency."""
+        """Streams 24kHz PCM audio chunks via a jitter-buffered callback stream."""
         def _play() -> None:
+            stretcher = _PitchPreservingStretcher()
+            jitter_ready = False
+            jitter_wait_start = 0.0
+            # ~140ms pre-buffer at 24kHz 16-bit mono absorbs WebSocket burst jitter cleanly
+            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.14)
+
+            def _audio_cb(outdata: bytearray, frames: int, _time_info: Any, _status: Any) -> None:
+                need = frames * 2
+                with self._pcm_ring_lock:
+                    avail = len(self._pcm_ring)
+                    if not jitter_ready or avail == 0:
+                        outdata[:] = b"\x00" * need
+                        return
+                    take = min(need, avail)
+                    outdata[:take] = self._pcm_ring[:take]
+                    del self._pcm_ring[:take]
+                if take < need:
+                    outdata[take:] = b"\x00" * (need - take)
+
             with sd.RawOutputStream(
                 samplerate=_LIVE_OUTPUT_RATE,
                 channels=1,
                 dtype="int16",
-                blocksize=480,
-                latency="low",
-            ) as out_stream:
+                blocksize=0,
+                latency="high",
+                callback=_audio_cb,
+            ):
                 while not self.stop_event.is_set() and (not self._session_done.is_set() or not self._playback_q.empty()):
                     try:
-                        chunk = self._playback_q.get(timeout=0.05)
+                        chunk = self._playback_q.get(timeout=0.04)
                     except queue.Empty:
+                        with self._pcm_ring_lock:
+                            if not jitter_ready and len(self._pcm_ring) > 0 and (time.monotonic() - jitter_wait_start) >= 0.14:
+                                jitter_ready = True
+                            elif jitter_ready and len(self._pcm_ring) == 0 and not self._is_model_speaking:
+                                jitter_ready = False
                         continue
                     if chunk:
                         now = time.monotonic()
                         if not self._turn_play_logged:
                             self._turn_play_logged = True
+                            stretcher.reset()
+                            jitter_ready = False
+                            jitter_wait_start = now
                             rx_to_play = (now - self._first_rx_ts) * 1000.0 if self._first_rx_ts > 0 else 0.0
                             total_ms = (now - self._speech_end_ts) * 1000.0 if self._speech_end_ts > 0 else rx_to_play
                             print(
                                 f"  [Latency] first_chunk->audio_play={rx_to_play:.0f}ms | total_reply_latency={total_ms:.0f}ms"
                             )
+                        speed = max(0.75, min(1.5, float(getattr(config, "LIVE_VOICE_SPEED", 1.0))))
+                        out_chunk = stretcher.process(chunk, speed) if abs(speed - 1.0) >= 0.03 else chunk
+                        if not out_chunk:
+                            continue
+                        with self._pcm_ring_lock:
+                            self._pcm_ring.extend(out_chunk)
+                            if not jitter_ready and (
+                                len(self._pcm_ring) >= jitter_target_bytes
+                                or (now - jitter_wait_start) >= 0.14
+                            ):
+                                jitter_ready = True
                         self._last_activity = now
-                        # Keep echo gate active for chunk duration + 450ms room decay
-                        chunk_sec = len(chunk) / float(_LIVE_OUTPUT_RATE * 2)
-                        self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.45)
-                        out_stream.write(chunk)
+                        # Keep echo gate active for chunk duration + 650ms room decay
+                        chunk_sec = len(out_chunk) / float(_LIVE_OUTPUT_RATE * 2)
+                        self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.65)
+
+                # Wait briefly for remaining ring buffer to finish playing on clean shutdown
+                while not self.stop_event.is_set():
+                    with self._pcm_ring_lock:
+                        if not self._pcm_ring:
+                            break
+                    time.sleep(0.02)
 
         await asyncio.to_thread(_play)
 
@@ -505,7 +820,7 @@ class LiveVoiceSession:
             async with client.aio.live.connect(model=model_name, config=live_cfg) as session:
                 tasks = [
                     asyncio.create_task(self._send_mic_loop(session)),
-                    asyncio.create_task(self._receive_loop(session)),
+                    asyncio.create_task(self._receive_loop(session, client=client)),
                     asyncio.create_task(self._playback_loop()),
                     asyncio.create_task(self._send_video_loop(session)),
                 ]

@@ -57,6 +57,7 @@ def _start_static_server(directory: Path) -> int:
                 payload = json.dumps(
                     {
                         "camera_active": bool(rt and getattr(rt, "camera_enabled", False)),
+                        "camera_mirror": bool(rt and getattr(getattr(rt, "stream", None), "mirror", False)),
                         "status": getattr(rt, "latest_status", None) if rt else None,
                     }
                 ).encode("utf-8")
@@ -191,6 +192,22 @@ class _Api:
             return _set_volume({"level": level})
         except Exception as exc:
             return {"success": False, "message": str(exc)}
+
+    def get_voice_speed(self) -> float:
+        try:
+            from voice import config as vconfig
+            return float(getattr(vconfig, "LIVE_VOICE_SPEED", 1.0))
+        except Exception:
+            return 1.0
+
+    def set_voice_speed(self, speed: float) -> float:
+        try:
+            from voice import config as vconfig
+            clamped = round(max(0.75, min(1.5, float(speed))), 2)
+            vconfig.LIVE_VOICE_SPEED = clamped
+            return clamped
+        except Exception:
+            return 1.0
 
     def get_system_telemetry(self) -> dict:
         try:
@@ -402,6 +419,8 @@ class JarvisWindow:
             api.toggle_mute,
             api.toggle_system_mute,
             api.set_volume,
+            api.get_voice_speed,
+            api.set_voice_speed,
             api.get_system_telemetry,
             api.execute_action,
             api.send_chat,

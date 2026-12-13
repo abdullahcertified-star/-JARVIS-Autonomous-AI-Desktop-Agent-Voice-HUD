@@ -31,6 +31,8 @@ declare global {
         toggle_mute: () => Promise<void>;
         toggle_system_mute: () => Promise<any>;
         set_volume: (level: number) => Promise<any>;
+        get_voice_speed: () => Promise<number>;
+        set_voice_speed: (speed: number) => Promise<number>;
         get_system_telemetry: () => Promise<TelemetryData & { success: boolean }>;
         execute_action: (payload: any) => Promise<any>;
         send_chat: (text: string) => Promise<{ success: boolean; reply: string }>;

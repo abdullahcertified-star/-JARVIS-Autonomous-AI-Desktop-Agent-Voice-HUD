@@ -108,6 +108,7 @@ class VisionRuntime:
             "face_tracking_enabled": self.face_tracking_enabled,
             "gesture_actions_enabled": self.gesture_actions_enabled,
             "show_tracing": self.show_tracing,
+            "camera_mirror": bool(getattr(self.stream, "mirror", False)),
         }
 
     def set_options(self, opts: dict[str, Any]) -> dict[str, bool]:
@@ -119,6 +120,8 @@ class VisionRuntime:
             self.gesture_actions_enabled = bool(opts["gesture_actions_enabled"])
         if "show_tracing" in opts:
             self.show_tracing = bool(opts["show_tracing"])
+        if "camera_mirror" in opts:
+            self.stream.mirror = bool(opts["camera_mirror"])
         if "preview_hd" in opts:
             self.preview_hd = bool(opts["preview_hd"])
         if "camera_enabled" in opts:
