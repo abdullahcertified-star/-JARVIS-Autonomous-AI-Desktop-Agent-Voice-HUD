@@ -37,11 +37,25 @@ Commands can be spoken out loud via the floating **holographic Next.js/Three.js 
 
 ## Setup
 
+### Option 1: Full Windows Setup (Voice, 3D Orb HUD, DroidCam & Air Draw)
+
 ```powershell
+# 1. Clone the repository
+git clone https://github.com/abdullahcertified-star/-JARVIS-Autonomous-AI-Desktop-Agent-Voice-HUD.git
+cd -JARVIS-Autonomous-AI-Desktop-Agent-Voice-HUD
+
+# 2. Create virtual environment & install dependencies
 python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python app.py
+.venv\Scripts\python -m pip install -r requirements.txt
+
+# 3. Create .env from .env.example and set your GEMINI_API_KEY
+copy .env.example .env
+
+# 4. Launch the Voice + 3D HUD (or run app.py for API-only)
+.venv\Scripts\python -m voice.main
 ```
+
+*(Optional for DroidCam over USB: enable USB Debugging on your Android phone, open DroidCam, and run `adb forward tcp:4747 tcp:4747` before launching.)*
 
 First run prints something like:
 ```text
@@ -59,9 +73,25 @@ Configure your environment in `.env` (copy from [`.env.example`](.env.example)):
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
 JARVIS_GEMINI_MODEL=gemini-flash-lite-latest
+JARVIS_LIVE_API_VOICE=Orus
+GEMINI_TTS_MODEL=edge-tts
 JARVIS_HOST=0.0.0.0
 JARVIS_PORT=5000
 ```
+
+### Option 2: Docker Setup (Web API & Browser Dashboard)
+
+Docker runs the Flask API server (`app.py` on port `5000`) and the web dashboard (`http://127.0.0.1:5000/dashboard`) in an isolated Linux container. *(For microphone, DroidCam, Air Draw, and Windows app/CMD control, use Option 1 natively on Windows.)*
+
+```powershell
+# 1. Build the Docker image
+docker build -t jarvis-api .
+
+# 2. Run the container (or click Run in Docker Desktop GUI with Host port 5000 & GEMINI_API_KEY)
+docker run -d --name jarvis-api -p 5000:5000 --env-file .env jarvis-api
+```
+
+Then open **http://127.0.0.1:5000/dashboard** (or **http://127.0.0.1:5000/** for API status) in your browser.
 
 ---
 
