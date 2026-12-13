@@ -332,6 +332,7 @@ class LiveVoiceSession:
         self._playback_q: queue.Queue[bytes] = queue.Queue(maxsize=512)
         self._pcm_ring = bytearray()
         self._pcm_ring_lock = threading.Lock()
+        self._barge_in_gen: int = 0
         self._audio_tx_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
         self._turn_pcm_lock = threading.Lock()
         self._turn_pcm_chunks: list[bytes] = []
@@ -452,6 +453,7 @@ class LiveVoiceSession:
                         if barge_hits < 6:
                             continue
                         _drain_queue(self._playback_q)
+                        self._barge_in_gen += 1
                         with self._pcm_ring_lock:
                             self._pcm_ring.clear()
                         self._is_model_speaking = False
@@ -624,6 +626,7 @@ class LiveVoiceSession:
 
                 if getattr(sc, "interrupted", False):
                     _drain_queue(self._playback_q)
+                    self._barge_in_gen += 1
                     with self._pcm_ring_lock:
                         self._pcm_ring.clear()
                     self._is_model_speaking = False
@@ -710,13 +713,17 @@ class LiveVoiceSession:
         self._session_done.set()
 
     async def _playback_loop(self) -> None:
-        """Streams 24kHz PCM audio chunks via a jitter-buffered callback stream."""
+        """Streams 24kHz PCM audio chunks via a jitter-buffered callback stream with live mid-sentence speed."""
         def _play() -> None:
             stretcher = _PitchPreservingStretcher()
+            raw_pending = bytearray()
+            last_gen = self._barge_in_gen
             jitter_ready = False
             jitter_wait_start = 0.0
-            # ~140ms pre-buffer at 24kHz 16-bit mono absorbs WebSocket burst jitter cleanly
+            # ~140ms raw pre-buffer absorbs WebSocket burst jitter, while keeping _pcm_ring <=80ms for live speed changes
             jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.14)
+            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.08)
+            slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.03)  # ~30ms slices
 
             def _audio_cb(outdata: bytearray, frames: int, _time_info: Any, _status: Any) -> None:
                 need = frames * 2
@@ -739,43 +746,63 @@ class LiveVoiceSession:
                 latency="high",
                 callback=_audio_cb,
             ):
-                while not self.stop_event.is_set() and (not self._session_done.is_set() or not self._playback_q.empty()):
-                    try:
-                        chunk = self._playback_q.get(timeout=0.04)
-                    except queue.Empty:
-                        with self._pcm_ring_lock:
-                            if not jitter_ready and len(self._pcm_ring) > 0 and (time.monotonic() - jitter_wait_start) >= 0.14:
-                                jitter_ready = True
-                            elif jitter_ready and len(self._pcm_ring) == 0 and not self._is_model_speaking:
+                while not self.stop_event.is_set() and (
+                    not self._session_done.is_set() or not self._playback_q.empty() or len(raw_pending) > 0
+                ):
+                    if self._barge_in_gen != last_gen:
+                        last_gen = self._barge_in_gen
+                        raw_pending.clear()
+                        stretcher.reset()
+                        jitter_ready = False
+
+                    # Drain all currently queued network chunks into raw_pending without blocking
+                    pulled = False
+                    while True:
+                        try:
+                            chunk = self._playback_q.get_nowait()
+                        except queue.Empty:
+                            break
+                        if chunk:
+                            pulled = True
+                            now = time.monotonic()
+                            if not self._turn_play_logged:
+                                self._turn_play_logged = True
+                                stretcher.reset()
                                 jitter_ready = False
-                        continue
-                    if chunk:
-                        now = time.monotonic()
-                        if not self._turn_play_logged:
-                            self._turn_play_logged = True
-                            stretcher.reset()
-                            jitter_ready = False
-                            jitter_wait_start = now
-                            rx_to_play = (now - self._first_rx_ts) * 1000.0 if self._first_rx_ts > 0 else 0.0
-                            total_ms = (now - self._speech_end_ts) * 1000.0 if self._speech_end_ts > 0 else rx_to_play
-                            print(
-                                f"  [Latency] first_chunk->audio_play={rx_to_play:.0f}ms | total_reply_latency={total_ms:.0f}ms"
-                            )
+                                jitter_wait_start = now
+                                rx_to_play = (now - self._first_rx_ts) * 1000.0 if self._first_rx_ts > 0 else 0.0
+                                total_ms = (now - self._speech_end_ts) * 1000.0 if self._speech_end_ts > 0 else rx_to_play
+                                print(
+                                    f"  [Latency] first_chunk->audio_play={rx_to_play:.0f}ms | total_reply_latency={total_ms:.0f}ms"
+                                )
+                            raw_pending.extend(chunk)
+                            self._last_activity = now
+
+                    now = time.monotonic()
+                    if not jitter_ready and len(raw_pending) > 0:
+                        if len(raw_pending) >= jitter_target_bytes or (now - jitter_wait_start) >= 0.14:
+                            jitter_ready = True
+
+                    with self._pcm_ring_lock:
+                        ring_len = len(self._pcm_ring)
+
+                    if len(raw_pending) > 0 and ring_len < max_ring_bytes:
+                        take = min(slice_bytes, len(raw_pending))
+                        raw_slice = bytes(raw_pending[:take])
+                        del raw_pending[:take]
                         speed = max(0.75, min(1.5, float(getattr(config, "LIVE_VOICE_SPEED", 1.0))))
-                        out_chunk = stretcher.process(chunk, speed) if abs(speed - 1.0) >= 0.03 else chunk
-                        if not out_chunk:
-                            continue
-                        with self._pcm_ring_lock:
-                            self._pcm_ring.extend(out_chunk)
-                            if not jitter_ready and (
-                                len(self._pcm_ring) >= jitter_target_bytes
-                                or (now - jitter_wait_start) >= 0.14
-                            ):
-                                jitter_ready = True
-                        self._last_activity = now
-                        # Keep echo gate active for chunk duration + 650ms room decay
-                        chunk_sec = len(out_chunk) / float(_LIVE_OUTPUT_RATE * 2)
-                        self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.65)
+                        out_chunk = stretcher.process(raw_slice, speed) if abs(speed - 1.0) >= 0.03 else raw_slice
+                        if out_chunk:
+                            with self._pcm_ring_lock:
+                                self._pcm_ring.extend(out_chunk)
+                            chunk_sec = len(out_chunk) / float(_LIVE_OUTPUT_RATE * 2)
+                            self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.65)
+                        continue
+
+                    if not pulled:
+                        if jitter_ready and ring_len == 0 and len(raw_pending) == 0 and not self._is_model_speaking:
+                            jitter_ready = False
+                        time.sleep(0.01)
 
                 # Wait briefly for remaining ring buffer to finish playing on clean shutdown
                 while not self.stop_event.is_set():
