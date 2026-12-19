@@ -11,6 +11,7 @@ import Dashboard from "@/components/Dashboard";
 import ConfirmationModal from "@/components/ConfirmationModal";
 import ARGame from "@/components/ARGame";
 import AirDraw from "@/components/AirDraw";
+import BrowserStatusBadge from "@/components/BrowserStatusBadge";
 import styles from "./page.module.css";
 
 // Three.js/WebGL needs the real browser environment -- never render it
@@ -99,6 +100,7 @@ export default function Page() {
               <ParticleSphere />
             </div>
             <div className={styles.status}>{muted ? "Muted" : STATUS_TEXT[state] ?? state}</div>
+            <BrowserStatusBadge />
             {vision.camera_active && (
               <div
                 style={{

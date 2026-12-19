@@ -10,6 +10,7 @@ pytesseract==0.3.13
 Send2Trash==2.1.0
 google-genai>=0.8.0
 pypdf>=4.0.0
+playwright>=1.49.0
 
 # Windows-only / Desktop GUI dependencies
 pywin32==312; sys_platform == 'win32'

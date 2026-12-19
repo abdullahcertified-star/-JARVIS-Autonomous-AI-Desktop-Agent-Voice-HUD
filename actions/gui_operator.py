@@ -160,6 +160,7 @@ def operate_screen(goal: str, max_steps: int = 6, move_cursor: bool = False) -> 
                 cfg_kwargs: dict[str, Any] = {
                     "temperature": 0.0,
                     "response_mime_type": "application/json",
+                    "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
                 }
                 if "2.5-flash" in model_id:
                     cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)

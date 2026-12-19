@@ -2180,13 +2180,94 @@ def verify_foreground_app(app_name: str) -> str:
     return _format_result(_ver(app_name))
 
 
-def operate_screen(goal: str, max_steps: int = 8) -> str:
+def operate_screen(goal: str, max_steps: int = 6) -> str:
     """Visually operate the desktop using the real mouse and keyboard to complete a UI task on screen
     (e.g., clicking address/search bars, typing YouTube queries, clicking videos/buttons on screen).
     """
     from actions.gui_operator import operate_screen as _op
 
     return _format_result(_op(goal, max_steps=max_steps))
+
+
+def browser_automate(
+    operation: str,
+    url: str = "",
+    query: str = "",
+    target: str = "",
+    text: str = "",
+    fields: dict = None,
+    submit_selector: str = "",
+    index: int = -1,
+    direction: str = "down",
+    amount: int = 600,
+    file_path: str = "",
+    engine: str = "google",
+    new_tab: bool = False,
+) -> str:
+    """Reliable Playwright DOM browser automation (preferred over blind clicking/typing).
+    'operation' can be:
+      - 'open_url' (uses url, optional new_tab)
+      - 'search_web' (uses query, engine='google'|'bing', optional new_tab)
+      - 'click' (uses target: button/link label or CSS selector; HIGH/CRITICAL clicks ask confirmation)
+      - 'type_text' (uses target, text)
+      - 'fill_form' (uses fields dict {label_or_selector: value}, optional submit_selector)
+      - 'read_page' (returns sanitized untrusted page text)
+      - 'extract_structured' (headings, links, buttons, inputs)
+      - 'inspect_accessibility' (accessibility tree snapshot)
+      - 'scroll_page' (direction='up'|'down', amount px)
+      - 'list_tabs', 'open_tab', 'switch_tab' (index), 'close_tab' (index or current)
+      - 'go_back', 'go_forward', 'refresh', 'screenshot'
+      - 'download_file' (url or target), 'upload_file' (target, file_path; requires confirmation)
+      - 'status', 'cancel', 'close'
+    """
+    payload: dict[str, Any] = {"action": "browser_auto", "operation": operation}
+    if url:
+        payload["url"] = url
+    if query:
+        payload["query"] = query
+    if target:
+        payload["target"] = target
+    if text:
+        payload["text"] = text
+    if fields is not None:
+        payload["fields"] = fields
+    if submit_selector:
+        payload["submit_selector"] = submit_selector
+    if index >= 0:
+        payload["index"] = index
+    if direction:
+        payload["direction"] = direction
+    if amount:
+        payload["amount"] = amount
+    if file_path:
+        payload["file_path"] = file_path
+    if engine:
+        payload["engine"] = engine
+    if new_tab:
+        payload["new_tab"] = new_tab
+    return _format_result(dispatch(payload))
+
+
+def speedtest_control(operation: str = "start") -> str:
+    """Stateful Playwright Speedtest.net controller.
+    'operation' can be:
+      - 'start' (opens Edge via Playwright, clicks GO once, monitors in background)
+      - 'status' (checks current state/progress WITHOUT starting a duplicate test)
+      - 'result' (returns verified Download/Upload/Ping/Jitter/Packet Loss)
+      - 'cancel' (cancels the running speed test safely)
+    """
+    op_map = {
+        "start": "speedtest_start",
+        "run": "speedtest_start",
+        "status": "speedtest_status",
+        "progress": "speedtest_status",
+        "result": "speedtest_result",
+        "results": "speedtest_result",
+        "cancel": "speedtest_cancel",
+        "stop": "speedtest_cancel",
+    }
+    mapped = op_map.get((operation or "start").strip().lower(), "speedtest_status")
+    return _format_result(dispatch({"action": "browser_auto", "operation": mapped}))
 
 
 ALL_TOOLS = [
@@ -2266,6 +2347,8 @@ ALL_TOOLS = [
     scroll_with_memory,
     verify_foreground_app,
     operate_screen,
+    browser_automate,
+    speedtest_control,
 ]
 
 
@@ -2686,6 +2769,22 @@ def check_fast_path(text: str) -> Optional[str]:
     )
     if folder_m:
         return open_user_folder(folder_m.group(1))
+
+    if re.search(r"\b(?:skip\s+(?:the\s+)?ad|ad\s+skip\s+karo|ad\s+hatao)\b", lowered):
+        return click_ui_element("Skip")
+
+    if re.search(r"\b(?:resume|pause)\s+(?:the\s+)?(?:video|song|music|media)\b", lowered):
+        return media_control("play_pause")
+
+    # Speedtest state-machine fast-paths (status/result/cancel NEVER start a duplicate test)
+    if re.search(r"\b(?:stop|cancel)\s+(?:the\s+)?speed\s*test\b|\bspeed\s*test\s+(?:band|stop|cancel)\b", lowered):
+        return speedtest_control("cancel")
+    if re.search(r"\b(?:how\s+is\s+the\s+speed\s*test|speed\s*test\s+(?:status|progress)|kya\s+speed\s+aa\s+rahi)\b", lowered):
+        return speedtest_control("status")
+    if re.search(r"\b(?:what\s+(?:was|is)\s+the\s+(?:speed\s*test\s+)?result|speed\s*test\s+result)\b", lowered):
+        return speedtest_control("result")
+    if re.search(r"\b(?:do|run|start)\s+(?:the\s+|a\s+)?speed\s*test\b|\bspeed\s*test\s+karo\b", lowered):
+        return speedtest_control("start")
 
     return None
 

@@ -72,6 +72,7 @@ def _record(data: dict[str, Any], result: dict[str, Any], started: float) -> Non
 from actions import (  # noqa: E402,F401
     apps,
     browser,
+    browser_auto,
     clipboard,
     command,
     explorer,

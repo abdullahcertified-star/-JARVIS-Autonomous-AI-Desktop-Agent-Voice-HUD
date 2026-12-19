@@ -57,7 +57,7 @@ def create_app() -> Flask:
 
     @app.before_request
     def _security_guard():
-        if request.path in ("/execute", "/chat", "/chat/reset"):
+        if request.path in ("/execute", "/chat", "/chat/reset", "/browser/cancel"):
             origin = request.headers.get("Origin")
             if origin:
                 host = urlparse(origin).hostname
@@ -106,6 +106,22 @@ def create_app() -> Flask:
             return jsonify({"success": True, "message": "Chat memory reset."})
         except Exception as exc:
             return jsonify({"success": False, "message": f"Reset failed: {exc}"}), 500
+
+    @app.route("/browser/status", methods=["GET"])
+    def browser_status():
+        try:
+            from browser_engine import get_browser_manager
+            return jsonify({"success": True, **get_browser_manager().get_status()})
+        except Exception as exc:
+            return jsonify({"success": False, "message": str(exc)}), 500
+
+    @app.route("/browser/cancel", methods=["POST"])
+    def browser_cancel():
+        try:
+            from browser_engine import get_browser_manager
+            return jsonify(get_browser_manager().cancel_current_task())
+        except Exception as exc:
+            return jsonify({"success": False, "message": str(exc)}), 500
 
     @app.route("/", methods=["GET"])
     def health():

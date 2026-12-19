@@ -51,6 +51,28 @@ def _start_static_server(directory: Path) -> int:
             pass
 
         def do_GET(self):  # noqa: N802
+            if self.path.startswith("/browser.status"):
+                from browser_engine import get_browser_manager
+
+                payload = json.dumps({"success": True, **get_browser_manager().get_status()}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path.startswith("/browser.cancel"):
+                from browser_engine import get_browser_manager
+
+                payload = json.dumps(get_browser_manager().cancel_current_task()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if self.path.startswith("/vision.status"):
                 win = get_active_window()
                 rt = getattr(win, "vision_runtime", None) if win else None

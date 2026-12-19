@@ -64,6 +64,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- Never claim an action succeeded unless the tool output confirms it.\n"
     "- Answer general knowledge and factual questions DIRECTLY from your own knowledge right away—only call search_web_summary when the user explicitly asks to search or asks for live/current events, news, or prices.\n"
     "- Never mention internal tool names (like operate_screen or run_desktop_task) aloud to the user.\n"
+    "- Reply in ONE language only per turn (match the user: English OR Urdu/Roman Urdu/Hinglish) — never repeat the same confirmation twice in both English and Urdu.\n"
     "- Speak in 1-2 crisp, natural sentences unless detailed explanation is requested.\n"
     "- In English: prefix successes with 'Positive sir,' and failures with 'Negative sir,'.\n"
     "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts)."
@@ -558,6 +559,7 @@ class LiveVoiceSession:
                     config=types.GenerateContentConfig(
                         temperature=0.0,
                         thinking_config=types.ThinkingConfig(thinking_budget=0),
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                     ),
                 )
                 cleaned = (getattr(resp, "text", None) or "").strip()

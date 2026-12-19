@@ -20,6 +20,7 @@ ACTION_SCHEMAS: dict[str, list[str]] = {
     "search_google": ["query"],
     "search_youtube": ["query"],
     "play_youtube": ["query"],
+    "browser_auto": ["operation"],
     "get_news": [],
     "keyboard": ["operation"],
     "mouse": ["operation"],
