@@ -1114,7 +1114,22 @@ def open_app(target: str) -> str:
     """Open any application, program, shortcut, or document on the Windows system by name or path.
     Examples: 'chrome', 'spotify', 'vscode', 'notepad', 'calculator', 'cmd'.
     """
+    from actions.window_workspace import _find_window, _focus_hwnd
+
+    existing = _find_window(target)
+    if existing:
+        _focus_hwnd(existing["hwnd"])
+        return f"Focused '{existing['title']}'."
     res = dispatch({"action": "open_app", "target": target})
+    if res.get("success"):
+        import time
+
+        for _ in range(8):
+            time.sleep(0.2)
+            win = _find_window(target)
+            if win:
+                _focus_hwnd(win["hwnd"])
+                break
     return _format_result(res)
 
 
@@ -1130,6 +1145,15 @@ def search_google(query: str, browser: str = "") -> str:
 def search_youtube(query: str, browser: str = "") -> str:
     """Search YouTube for videos or music in the default or specified web browser."""
     payload = {"action": "search_youtube", "query": query}
+    if browser:
+        payload["browser"] = browser
+    res = dispatch(payload)
+    return _format_result(res)
+
+
+def play_youtube_video(query: str, browser: str = "") -> str:
+    """Find and directly play the top matching YouTube video or song in the default or specified browser ('edge', 'chrome', etc.)."""
+    payload = {"action": "play_youtube", "query": query}
     if browser:
         payload["browser"] = browser
     res = dispatch(payload)
@@ -2015,6 +2039,156 @@ def search_windows_commands(query: str, limit: int = 5) -> str:
     return _format_result(res)
 
 
+def list_open_windows() -> str:
+    """List currently open visible desktop windows (app name and window title, front first)."""
+    from actions.window_workspace import list_open_windows as _list_wins
+
+    wins = _list_wins(limit=15)
+    if not wins:
+        return "No visible desktop windows found."
+    return "; ".join(f"{w['app']}: {w['title']}" for w in wins)
+
+
+def control_named_window(target: str, operation: str) -> str:
+    """Control a specific named window or app ('active', 'chrome', 'notepad', 'vscode', etc.).
+    'operation' must be one of: 'focus', 'close', 'minimize', 'maximize', 'restore', 'snap_left', 'snap_right'.
+    """
+    from actions.window_workspace import control_named_window as _ctrl_win
+
+    return _format_result(_ctrl_win(target, operation))
+
+
+def arrange_window_layout(layout: str, apps: list[str] = None) -> str:
+    """Arrange 2-4 windows on screen.
+    'layout' must be one of: 'side_by_side', 'tile', 'swap_sides', or 'undo'.
+    'apps' is an optional list of app/window names (e.g. ['chrome', 'notepad']).
+    """
+    from actions.window_workspace import arrange_window_layout as _arrange
+
+    return _format_result(_arrange(layout, apps))
+
+
+def browser_tab_control(action: str, target: str = "current", browser: str = "") -> str:
+    """Control browser tabs.
+    'action': 'close_tab', 'switch_tab', 'new_tab', 'reopen_tab', 'next_tab', 'prev_tab'.
+    'target': 'current', 'all', 'last', or 'index:N' (e.g. 'index:2' for second tab).
+    """
+    from actions.window_workspace import browser_tab_control as _tabs
+
+    return _format_result(_tabs(action, target=target, browser=browser))
+
+
+def click_ui_element(label: str, role: str = "", ordinal: int = 0, smart_mouse: bool = True) -> str:
+    """Find a visible button, tab, link, checkbox, or input field by its visible text label and click it.
+    If 'smart_mouse' is True, returns the mouse cursor back to its original position after clicking.
+    """
+    from actions.window_workspace import click_ui_element as _click_ui
+
+    return _format_result(_click_ui(label, role=role, ordinal=ordinal, smart_mouse=smart_mouse))
+
+
+def save_screenshot_to(destination: str = "pictures", filename: str = "") -> str:
+    """Save a screenshot PNG to 'pictures' (Pictures/JARVIS) or 'desktop'."""
+    from actions.window_workspace import save_screenshot_to as _save_ss
+
+    return _format_result(_save_ss(destination=destination, filename=filename))
+
+
+def execute_task_plan(steps: list[str]) -> str:
+    """Execute up to 8 sequential desktop commands in order (e.g. ['open chrome', 'open notepad', 'arrange chrome and notepad side by side'])."""
+    if not steps:
+        return "No steps provided."
+    results: list[str] = []
+    for idx, raw_step in enumerate(steps[:8], start=1):
+        step_txt = str(raw_step or "").strip()
+        if not step_txt:
+            continue
+        fast = check_fast_path(step_txt)
+        res = fast if fast is not None else get_agent().chat(step_txt)
+        results.append(f"{idx}. {res}")
+        if str(res).lower().startswith("negative"):
+            break
+    return " | ".join(results) if results else "No valid steps executed."
+
+
+def recall_recent_context() -> str:
+    """Recall recent non-sensitive requests and answers from this session's conversation memory."""
+    from actions.window_workspace import CONTEXT_MEMORY
+
+    items = CONTEXT_MEMORY.recent(limit=5)
+    if not items:
+        return "No recent requests recorded yet in this session."
+    return " | ".join(
+        f"You asked: '{it['question']}'" + (f" -> {it['answer']}" if it["answer"] else "")
+        for it in items
+    )
+
+
+def select_file_for_task(file_path: str) -> str:
+    """Remember a local file path so it can be attached in Gmail or Open File dialogs."""
+    from actions.window_workspace import select_file_for_task as _sel
+
+    return _format_result(_sel(file_path))
+
+
+def attach_selected_file() -> str:
+    """Attach the most recently saved screenshot or selected file into the active Open File dialog."""
+    from actions.window_workspace import attach_selected_file as _att
+
+    return _format_result(_att())
+
+
+def compose_gmail(to: str, subject: str = "", body: str = "") -> str:
+    """Open a pre-filled Gmail compose draft for the given recipient email address."""
+    from actions.window_workspace import compose_gmail as _gmail
+
+    return _format_result(_gmail(to, subject=subject, body=body))
+
+
+def open_user_folder(folder_name: str) -> str:
+    """Open a standard Windows user folder ('desktop', 'downloads', 'documents', 'pictures', 'videos')."""
+    from actions.window_workspace import open_user_folder as _open_dir
+
+    return _format_result(_open_dir(folder_name))
+
+
+def create_folder(name: str, location: str = "desktop") -> str:
+    """Create a new folder by name on 'desktop' (or 'documents', 'downloads', 'pictures', 'videos') and verify it exists."""
+    from actions.window_workspace import create_folder as _mk_dir
+
+    return _format_result(_mk_dir(name, location=location))
+
+
+def open_folder(name: str, location: str = "desktop") -> str:
+    """Open an existing named folder (e.g. on 'desktop') in File Explorer."""
+    from actions.window_workspace import open_folder as _op_dir
+
+    return _format_result(_op_dir(name, location=location))
+
+
+def scroll_with_memory(direction: str = "same", steps: int = 5) -> str:
+    """Scroll 'up', 'down', or 'same' (for follow-ups like 'thoda aur' / 'scroll more')."""
+    from actions.window_workspace import scroll_with_memory as _scr
+
+    return _format_result(_scr(direction=direction, steps=steps))
+
+
+def verify_foreground_app(app_name: str) -> str:
+    """Verify whether a named app is currently open and whether it is in the foreground."""
+    from actions.window_workspace import verify_foreground_app as _ver
+
+    return _format_result(_ver(app_name))
+
+
+def operate_screen(goal: str, max_steps: int = 8) -> str:
+    """Visually operate the desktop using the real mouse and keyboard to complete a UI task on screen
+    (e.g., clicking address/search bars, typing YouTube queries, clicking videos/buttons on screen).
+    """
+    from actions.gui_operator import operate_screen as _op
+
+    return _format_result(_op(goal, max_steps=max_steps))
+
+
 ALL_TOOLS = [
     execute_windows_command,
     search_windows_commands,
@@ -2061,6 +2235,7 @@ ALL_TOOLS = [
     search_web_summary,
     search_google,
     search_youtube,
+    play_youtube_video,
     open_url,
     set_volume,
     adjust_volume,
@@ -2074,6 +2249,23 @@ ALL_TOOLS = [
     control_mouse,
     clipboard_action,
     take_screenshot,
+    list_open_windows,
+    control_named_window,
+    arrange_window_layout,
+    browser_tab_control,
+    click_ui_element,
+    save_screenshot_to,
+    execute_task_plan,
+    recall_recent_context,
+    select_file_for_task,
+    attach_selected_file,
+    compose_gmail,
+    open_user_folder,
+    create_folder,
+    open_folder,
+    scroll_with_memory,
+    verify_foreground_app,
+    operate_screen,
 ]
 
 
@@ -2435,6 +2627,66 @@ def check_fast_path(text: str) -> Optional[str]:
     if re.search(r"\b(?:ambient\s+context|ambient\s+status|context\s+status)\b", lowered):
         return get_ambient_context()
 
+    # 21. Jiwa-inspired Workspace, Named Window, Tab, Layout & Recall fast-paths (English + Hinglish):
+    if re.search(r"\b(?:show\s+desktop|desktop\s+dikhao|windows\s+d\s+dabao)\b", lowered):
+        return manage_desktop_window("toggle_desktop")
+
+    if re.search(r"\b(?:swap\s+sides|side\s+swap\s+karo)\b", lowered):
+        return arrange_window_layout("swap_sides")
+
+    if re.search(r"\b(?:undo\s+(?:last\s+)?layout|layout\s+undo\s+karo)\b", lowered):
+        return arrange_window_layout("undo")
+
+    side_pair = re.search(
+        r"(?:arrange|put|laga\s*do|place)?\s*([a-z0-9 ]+?)\s+(?:and|aur)\s+([a-z0-9 ]+?)\s+side\s+by\s+side",
+        lowered,
+    )
+    if side_pair:
+        a1 = side_pair.group(1).strip()
+        a2 = side_pair.group(2).strip()
+        return arrange_window_layout("side_by_side", [a1, a2])
+
+    if re.search(r"\b(?:dono\s+ko\s+side\s+by\s+side|side\s+by\s+side\s+laga\s*do)\b", lowered):
+        return arrange_window_layout("side_by_side")
+
+    snap_m = re.search(
+        r"^(.+?)\s+(?:ko\s+)?(?:to\s+(?:the\s+)?)?(left|right)(?:\s+side|\s+half)?(?:\s+mein|\s+pe)?(?:\s+laga\s*(?:do|de)|\s+kar\s*(?:do|de)|\s+snap)?$",
+        lowered,
+    )
+    if snap_m and len(snap_m.group(1).strip()) <= 28:
+        tgt = snap_m.group(1).strip()
+        side = "snap_left" if snap_m.group(2) == "left" else "snap_right"
+        if tgt not in ("snap", "move", "put", "window"):
+            return control_named_window(tgt, side)
+
+    if re.search(r"\b(?:what\s+did\s+i\s+(?:ask|say)(?:\s+last)?|last\s+request|pichli\s+command(?:\s+kya\s+thi)?|maine\s+kya\s+(?:bola|poocha)\s+tha)\b", lowered):
+        return recall_recent_context()
+
+    if re.search(r"\b(?:screenshot\s+desktop\s+pe|save\s+screenshot\s+(?:to|on)\s+desktop)\b", lowered):
+        return save_screenshot_to("desktop")
+
+    if re.search(r"\b(?:close\s+(?:the\s+)?(?:second|2nd)\s+tab|second\s+tab\s+(?:band|close)\s+karo|dusra\s+tab\s+(?:band|close)\s+karo)\b", lowered):
+        return browser_tab_control("close_tab", "index:2")
+
+    if re.search(r"\b(?:close\s+(?:this|current)\s+tab|(?:ye|is)\s+tab\s+(?:band|close)\s+karo)\b", lowered):
+        return browser_tab_control("close_tab", "current")
+
+    if re.search(r"\b(?:thoda\s+aur|scroll\s+more|aur\s+scroll)\b", lowered):
+        return scroll_with_memory("same")
+
+    if re.search(r"\b(?:neeche\s+scroll\s+karo|scroll\s+down)\b", lowered):
+        return scroll_with_memory("down")
+
+    if re.search(r"\b(?:upar\s+scroll\s+karo|scroll\s+up)\b", lowered):
+        return scroll_with_memory("up")
+
+    folder_m = re.search(
+        r"^(?:open\s+)?(desktop|downloads|documents|pictures|videos)(?:\s+folder)?(?:\s+kholo|\s+open\s+karo)?$",
+        lowered,
+    )
+    if folder_m:
+        return open_user_folder(folder_m.group(1))
+
     return None
 
 
@@ -2497,6 +2749,9 @@ class JarvisAgent:
 
         fast_reply = check_fast_path(text)
         if fast_reply:
+            from actions.window_workspace import CONTEXT_MEMORY
+
+            CONTEXT_MEMORY.record(text, fast_reply)
             return fast_reply
 
         import concurrent.futures
@@ -2545,6 +2800,9 @@ class JarvisAgent:
                         if len(sentences) > 2:
                             clean_reply = " ".join(sentences[:2])
 
+                    from actions.window_workspace import CONTEXT_MEMORY
+
+                    CONTEXT_MEMORY.record(text, clean_reply)
                     return clean_reply
                 except Exception as exc:
                     err_str = str(exc)

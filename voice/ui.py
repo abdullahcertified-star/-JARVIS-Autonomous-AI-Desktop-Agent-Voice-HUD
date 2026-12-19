@@ -405,8 +405,11 @@ class JarvisWindow:
         self._confirmation_lock = threading.Lock()
         self.current_state: State = "booting"
         self._bridge_ready = threading.Event()
+        self._closed = threading.Event()
         self._pending_messages: list[tuple[str, str, str]] = []
         self.vision_runtime: Any = None
+        if hasattr(self._window, "events") and hasattr(self._window.events, "closed"):
+            self._window.events.closed += self._closed.set
 
         api = _Api(self._window, self.muted, self)
         self._window.expose(
@@ -574,12 +577,16 @@ class JarvisWindow:
 
     def set_state(self, state: State) -> None:
         self.current_state = state
+        if self._closed.is_set():
+            return
         try:
             self._window.evaluate_js(f"if (window.setState) window.setState({json.dumps(state)})")
         except Exception:
             pass
 
     def set_level(self, level: float) -> None:
+        if self._closed.is_set():
+            return
         try:
             self._window.evaluate_js(f"if (window.setLevel) window.setLevel({level})")
         except Exception:
@@ -593,6 +600,8 @@ class JarvisWindow:
         expression: str = "NEUTRAL",
         camera_active: bool = True,
     ) -> None:
+        if self._closed.is_set():
+            return
         try:
             payload = json.dumps(
                 {
@@ -613,6 +622,8 @@ class JarvisWindow:
         text: str,
         tone: Literal["positive", "negative"] = "positive",
     ) -> None:
+        if self._closed.is_set():
+            return
         if not self._bridge_ready.is_set():
             self._pending_messages.append((who, text, tone))
             return
@@ -625,6 +636,8 @@ class JarvisWindow:
             logger.debug("add_message JS call failed: %s", exc)
 
     def clear_log(self) -> None:
+        if self._closed.is_set():
+            return
         try:
             self._window.evaluate_js("clearLog()")
         except Exception:

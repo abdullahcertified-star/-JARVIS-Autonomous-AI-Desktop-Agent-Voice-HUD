@@ -15,6 +15,8 @@ import inspect
 import io
 import logging
 import queue
+import re
+import socket
 import threading
 import time
 import wave
@@ -54,9 +56,14 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "You are JARVIS, Sir Abdullah's ultra-fast, action-oriented Windows desktop AI assistant.\n"
     "RULES:\n"
     "- Use available tools to execute actions on Windows instead of just explaining.\n"
+    "- When the user wants you to interact visibly on screen with the mouse and keyboard (e.g. open a browser, go to YouTube/Google, type in the address bar or search bar, click the first video/button/link, or say 'pehla video chala do'), open the app if needed with open_app and then call operate_screen(goal) — NEVER say it is not possible and do NOT open duplicate background tabs.\n"
+    "- When the user wants to open YouTube itself, call open_url('https://www.youtube.com', browser) — NEVER call search_youtube('youtube').\n"
+    "- When the user wants to play a song/video directly, call play_youtube_video(query, browser) — it reuses the existing browser tab.\n"
+    "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- Never claim an action succeeded unless the tool output confirms it.\n"
     "- Answer general knowledge and factual questions DIRECTLY from your own knowledge right away—only call search_web_summary when the user explicitly asks to search or asks for live/current events, news, or prices.\n"
+    "- Never mention internal tool names (like operate_screen or run_desktop_task) aloud to the user.\n"
     "- Speak in 1-2 crisp, natural sentences unless detailed explanation is requested.\n"
     "- In English: prefix successes with 'Positive sir,' and failures with 'Negative sir,'.\n"
     "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts)."
@@ -68,6 +75,10 @@ SessionOutcome = Literal["standby", "terminate", "fallback"]
 _KWARG_ALIASES: dict[str, tuple[str, ...]] = {
     "request": ("command", "cmd", "query", "prompt", "text"),
     "letter": ("drive", "drive_letter"),
+    "name": ("folder_name", "folder", "dirname", "dir_name", "target", "title", "label", "app_name", "app"),
+    "location": ("path", "parent", "dir", "directory", "destination", "dest", "where"),
+    "target": ("app", "app_name", "window", "name", "title"),
+    "operation": ("action", "op", "command"),
     "app_name": ("app", "name", "target", "application"),
     "app": ("app_name", "name", "target", "application"),
     "query": ("q", "search", "topic", "text"),
@@ -115,12 +126,20 @@ _CORE_LIVE_TOOL_NAMES = {
     "open_drive",
     "open_url",
     "search_google",
-    "search_youtube",
+    "play_youtube_video",
     "set_volume",
     "adjust_volume",
     "media_control",
     "set_screen_brightness",
     "manage_desktop_window",
+    "list_open_windows",
+    "control_named_window",
+    "arrange_window_layout",
+    "browser_tab_control",
+    "click_ui_element",
+    "operate_screen",
+    "execute_task_plan",
+    "scroll_with_memory",
     "launch_system_utility",
     "open_windows_settings",
     "get_system_status",
@@ -128,7 +147,8 @@ _CORE_LIVE_TOOL_NAMES = {
     "calculate",
     "take_screenshot",
     "describe_screen",
-    "execute_windows_command",
+    "create_folder",
+    "open_folder",
 }
 
 _ACTION_HINT_WORDS = (
@@ -159,7 +179,7 @@ def _needs_agent_fallback(user_text: str, model_text: str) -> bool:
         return False
     if agent.check_fast_path(user_text) is not None:
         return True
-    has_action = any(w in u for w in _ACTION_HINT_WORDS)
+    has_action = bool(re.search(r"\b(?:" + "|".join(_ACTION_HINT_WORDS) + r")\b", u))
     m = model_text.lower()
     has_refusal = any(r in m for r in _REFUSAL_HINTS)
     return has_action and has_refusal
@@ -380,13 +400,14 @@ class LiveVoiceSession:
                 output = f"Unknown tool: {name}"
             else:
                 try:
-                    result = await asyncio.wait_for(asyncio.to_thread(_invoke_tool, fn, args), timeout=15.0)
+                    tool_timeout = 45.0 if name in ("operate_screen", "execute_task_plan", "run_desktop_task") else 15.0
+                    result = await asyncio.wait_for(asyncio.to_thread(_invoke_tool, fn, args), timeout=tool_timeout)
                     output = str(result)
                 except asyncio.TimeoutError:
-                    logger.warning("Live tool '%s' timed out after 15s", name)
+                    logger.warning("Live tool '%s' timed out after %.0fs", name, tool_timeout)
                     output = f"Tool timeout in {name}: operation took too long."
                 except Exception as exc:
-                    logger.warning("Live tool '%s' failed: %s", name, exc)
+                    logger.warning("Live tool '%s' failed with args=%r: %s", name, args, exc)
                     output = f"Tool error in {name}: {exc}"
 
             responses.append(
@@ -398,6 +419,7 @@ class LiveVoiceSession:
             )
 
         if responses:
+            self._last_activity = time.monotonic()
             await session.send_tool_response(function_responses=responses)
 
     async def _send_mic_loop(self, session: Any) -> None:
@@ -562,10 +584,17 @@ class LiveVoiceSession:
                 return joined
 
         async def _run_agent_fallback(user_cmd: str) -> None:
+            if self.stop_event.is_set() or self._session_done.is_set():
+                return
             self._fallback_inflight = True
             try:
                 fast = agent.check_fast_path(user_cmd)
-                result = fast if fast is not None else await asyncio.to_thread(agent.get_agent().chat, user_cmd)
+                if fast is not None:
+                    result = fast
+                elif not self.stop_event.is_set():
+                    result = await asyncio.to_thread(agent.get_agent().chat, user_cmd)
+                else:
+                    return
                 logger.info("Fast fallback executed for %r -> %s", user_cmd, str(result)[:160])
                 if result and not self.stop_event.is_set() and not self._session_done.is_set():
                     await session.send_client_content(
@@ -843,26 +872,54 @@ class LiveVoiceSession:
         live_cfg = build_live_config()
 
         self.window.set_state("listening")
-        try:
-            async with client.aio.live.connect(model=model_name, config=live_cfg) as session:
-                tasks = [
-                    asyncio.create_task(self._send_mic_loop(session)),
-                    asyncio.create_task(self._receive_loop(session, client=client)),
-                    asyncio.create_task(self._playback_loop()),
-                    asyncio.create_task(self._send_video_loop(session)),
-                ]
-                await self._session_done.wait()
-                for t in tasks:
-                    t.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await asyncio.gather(*tasks, return_exceptions=True)
-        except Exception as exc:
-            logger.warning("Gemini Live API session failed (%s); falling back to local pipeline.", exc)
-            return "fallback"
+        for attempt in range(2):
+            try:
+                async with client.aio.live.connect(model=model_name, config=live_cfg) as session:
+                    tasks = [
+                        asyncio.create_task(self._send_mic_loop(session)),
+                        asyncio.create_task(self._receive_loop(session, client=client)),
+                        asyncio.create_task(self._playback_loop()),
+                        asyncio.create_task(self._send_video_loop(session)),
+                    ]
+                    await self._session_done.wait()
+                    for t in tasks:
+                        t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                break
+            except Exception as exc:
+                if attempt == 0 and not self.stop_event.is_set() and "handshake" in str(exc).lower():
+                    logger.warning("Gemini Live handshake timed out; retrying once...")
+                    self._session_done.clear()
+                    await asyncio.sleep(0.4)
+                    continue
+                logger.warning("Gemini Live API session failed (%s); falling back to local pipeline.", exc)
+                return "fallback"
 
         if self.stop_event.is_set():
             raise StopRequested
         return self._outcome
+
+
+def _prefer_ipv4_for_gemini() -> None:
+    """Forces IPv4 DNS resolution for generativelanguage.googleapis.com to avoid broken IPv6 handshakes."""
+    orig = getattr(socket, "_jarvis_orig_getaddrinfo", None)
+    if orig is not None:
+        return
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _getaddrinfo(host: Any, port: Any, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0):
+        if isinstance(host, (str, bytes)) and "generativelanguage.googleapis.com" in (
+            host.decode("utf-8", "ignore") if isinstance(host, bytes) else host
+        ):
+            try:
+                return orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+            except OSError:
+                pass
+        return orig_getaddrinfo(host, port, family, type, proto, flags)
+
+    socket._jarvis_orig_getaddrinfo = orig_getaddrinfo  # type: ignore[attr-defined]
+    socket.getaddrinfo = _getaddrinfo
 
 
 def run_live_session(
@@ -871,5 +928,6 @@ def run_live_session(
     vision_runtime: Any = None,
 ) -> SessionOutcome:
     """Synchronous entry point for running a LiveVoiceSession from the voice thread."""
+    _prefer_ipv4_for_gemini()
     session = LiveVoiceSession(window, stop_event, vision_runtime=vision_runtime)
     return asyncio.run(session.run())

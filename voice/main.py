@@ -233,6 +233,18 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
         from agent import get_agent
         get_agent()
 
+        # Refresh installed application index in background on startup so new apps are always found
+        def _bg_refresh_apps() -> None:
+            try:
+                from search.app_search import refresh_index
+
+                count = refresh_index()
+                print(f"  [system scan] Indexed {count} installed applications.")
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_refresh_apps, daemon=True).start()
+
         print("Calibrating microphone for ambient background noise...")
         adjust_for_ambient_noise(duration=1.0)
 

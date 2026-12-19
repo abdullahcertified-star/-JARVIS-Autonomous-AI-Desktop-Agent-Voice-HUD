@@ -9,7 +9,9 @@ separate browser registry is needed.
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
+import urllib.request
 import webbrowser
 from typing import Any
 
@@ -23,9 +25,39 @@ from utils.helpers import fail, ok
 _ARGV_LAUNCHABLE_KINDS = {"exe", "lnk"}
 
 
-def _open_in_browser(url: str, browser: str | None) -> str:
-    """Opens url, in a specific browser if requested and found. Returns a
-    human-readable note about which browser was actually used."""
+def _navigate_in_existing_browser(url: str, browser: str | None) -> str | None:
+    """If the requested (or any) browser is already open, navigates its active tab via Ctrl+L."""
+    try:
+        import time
+        import keyboard as kb
+        import pyperclip
+        from actions.window_workspace import _find_window, _focus_hwnd
+
+        candidates = [browser.lower().strip()] if browser else ["edge", "chrome", "brave", "firefox"]
+        for name in candidates:
+            win = _find_window(name)
+            if win:
+                _focus_hwnd(win["hwnd"])
+                time.sleep(0.12)
+                kb.send("ctrl+l")
+                time.sleep(0.06)
+                pyperclip.copy(url)
+                kb.send("ctrl+v")
+                time.sleep(0.05)
+                kb.send("enter")
+                return f" in existing {win['title']} tab"
+    except Exception:
+        return None
+    return None
+
+
+def _open_in_browser(url: str, browser: str | None, reuse_tab: bool = True) -> str:
+    """Opens url, reusing the active tab of an already-open browser to avoid spawning duplicate tabs."""
+    if reuse_tab:
+        reused = _navigate_in_existing_browser(url, browser)
+        if reused:
+            return reused
+
     if browser:
         app = get_index().find(browser)
         if app and app.kind in _ARGV_LAUNCHABLE_KINDS:
@@ -70,6 +102,46 @@ def search_youtube(data: dict[str, Any]) -> dict[str, Any]:
     if not query:
         return fail("No search query provided")
 
+    if query.lower().strip("/") in ("youtube", "youtube.com", "www.youtube.com", "yt"):
+        note = _open_in_browser("https://www.youtube.com/", data.get("browser"))
+        return ok(f"Opened YouTube{note}")
+
     search_url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
     note = _open_in_browser(search_url, data.get("browser"))
     return ok(f"Searching YouTube for {query}{note}")
+
+
+def _find_first_youtube_video_id(query: str) -> str:
+    """Fetches YouTube search HTML and returns the first 11-char videoId, or '' on failure."""
+    search_url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+    req = urllib.request.Request(
+        search_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            html = resp.read(350_000).decode("utf-8", errors="ignore")
+        m = re.search(r'"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"', html)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+@register("play_youtube")
+def play_youtube(data: dict[str, Any]) -> dict[str, Any]:
+    query = (data.get("query") or "").strip()
+    if not query:
+        return fail("No video or song query provided")
+
+    vid = _find_first_youtube_video_id(query)
+    if vid:
+        watch_url = f"https://www.youtube.com/watch?v={vid}&autoplay=1"
+        note = _open_in_browser(watch_url, data.get("browser"))
+        return ok(f"Playing '{query}' on YouTube{note}", url=watch_url, video_id=vid)
+
+    search_url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+    note = _open_in_browser(search_url, data.get("browser"))
+    return ok(f"Opened YouTube search for '{query}'{note}", url=search_url)

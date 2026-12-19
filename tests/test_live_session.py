@@ -62,8 +62,12 @@ def test_invoke_tool_adapts_kwarg_aliases() -> None:
     def fake_drive(letter: str) -> str:
         return f"drive:{letter}"
 
+    def fake_folder(name: str, location: str = "desktop") -> str:
+        return f"folder:{name}:{location}"
+
     assert live_session._invoke_tool(fake_exec, {"command": "cmd"}) == "exec:cmd:False"
     assert live_session._invoke_tool(fake_drive, {"drive": "D"}) == "drive:D"
+    assert live_session._invoke_tool(fake_folder, {"folder_name": "Megamaru", "path": "desktop"}) == "folder:Megamaru:desktop"
 
 
 def test_build_live_tools_is_focused_with_delegator() -> None:
@@ -76,4 +80,17 @@ def test_build_live_tools_is_focused_with_delegator() -> None:
 
 def test_needs_agent_fallback_detects_missed_actions() -> None:
     assert live_session._needs_agent_fallback("open chrome", "I cannot do that right now.") is True
+    assert live_session._needs_agent_fallback("No song is playing.", "Sorry, nothing is playing.") is False
     assert live_session._needs_agent_fallback("what is an API?", "An API is an interface.") is False
+
+
+def test_play_youtube_opens_watch_url_directly(monkeypatch) -> None:
+    from actions import browser
+
+    opened: list[str] = []
+    monkeypatch.setattr(browser, "_find_first_youtube_video_id", lambda q: "60ItHLz5WEA")
+    monkeypatch.setattr(browser, "_open_in_browser", lambda url, br: opened.append(url) or f" in {br}")
+
+    res = browser.play_youtube({"query": "Alan Walker Faded", "browser": "edge"})
+    assert res["success"] is True
+    assert opened == ["https://www.youtube.com/watch?v=60ItHLz5WEA&autoplay=1"]

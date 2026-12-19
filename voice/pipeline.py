@@ -704,8 +704,37 @@ class Speaker:
                 on_start=on_start,
             )
         except Exception as exc:
-            print(f"(Edge TTS audio error: {exc})")
-            return False
+            print(f"(Edge TTS audio error: {exc}; using Windows SAPI voice fallback)")
+            return self._say_windows_sapi(clean_text, on_start=on_start)
+
+    def _say_windows_sapi(
+        self,
+        clean_text: str,
+        on_start: Callable[[], None] | None = None,
+    ) -> bool:
+        """Offline Windows System.Speech fallback when Edge TTS returns 403 or is offline."""
+        try:
+            import os
+            import subprocess
+
+            if on_start:
+                on_start()
+            env = os.environ.copy()
+            env["JARVIS_SAPI_TEXT"] = clean_text
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:JARVIS_SAPI_TEXT)",
+                ],
+                capture_output=True,
+                timeout=30,
+                env=env,
+            )
+        except Exception as sapi_exc:
+            logger.debug("Windows SAPI fallback failed: %s", sapi_exc)
+        return False
 
     def say(
         self,
