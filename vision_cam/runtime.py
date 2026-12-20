@@ -212,7 +212,7 @@ class VisionRuntime:
                         logger.debug("VisionRuntime face loop error: %s", exc)
 
             elapsed = time.monotonic() - t0
-            self._stop_event.wait(max(0.03, interval - elapsed))
+            self._stop_event.wait(max(0.005, interval - elapsed))
 
     def _analysis_loop(self) -> None:
         """Runs HandLandmarker independently with adaptive pacing so gestures stay instant."""
@@ -294,15 +294,14 @@ class VisionRuntime:
                         logger.debug("VisionRuntime analysis error: %s", exc)
 
             elapsed = time.monotonic() - t0
-            # Always yield briefly (>=15ms) so audio/UI threads never starve on slower CPUs
-            remaining = max(0.015, interval - elapsed)
+            remaining = max(0.005, interval - elapsed)
             self._stop_event.wait(remaining)
 
     def _loop(self) -> None:
-        """Encodes live camera preview frames with cached AI overlays at balanced CPU cost."""
+        """Encodes live camera preview frames at up to 30 FPS with cached AI overlays."""
         import cv2
 
-        interval = 1.0 / 20.0
+        interval = 1.0 / 30.0
         last_ts = 0.0
         while not self._stop_event.is_set():
             t0 = time.monotonic()
@@ -320,15 +319,11 @@ class VisionRuntime:
                             g_ev, hands, face_lms = self._cached_overlay
 
                         if self.preview_hd:
-                            if frame.shape[1] > 720 and hasattr(cv2, "resize"):
-                                h_f, w_f = frame.shape[:2]
-                                base_img = cv2.resize(frame, (720, max(1, int(round(h_f * 720.0 / w_f)))))
-                            else:
-                                base_img = frame
-                            jpeg_q = 72
+                            base_img = frame
+                            jpeg_q = 82
                         else:
-                            base_img = cv2.resize(frame, (480, 270))
-                            jpeg_q = 65
+                            base_img = cv2.resize(frame, (640, 360))
+                            jpeg_q = 75
 
                         if self.show_tracing and self.hand_tracking_enabled and g_ev is not None:
                             vis = draw_gesture_overlay(base_img, g_ev, hands)
