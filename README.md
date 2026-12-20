@@ -35,27 +35,30 @@ Commands can be spoken out loud via the floating **holographic Next.js/Three.js 
 
 ---
 
-## Setup
+## Setup (Easy Quick Start)
 
-### Option 1: Full Windows Setup (Voice, 3D Orb HUD, DroidCam & Air Draw)
+### Option 1: Full Windows Setup (Recommended — Voice, 3D HUD, Playwright Browser, Air Draw & System Control)
 
 ```powershell
 # 1. Clone the repository
 git clone https://github.com/abdullahcertified-star/-JARVIS-Autonomous-AI-Desktop-Agent-Voice-HUD.git
 cd -JARVIS-Autonomous-AI-Desktop-Agent-Voice-HUD
 
-# 2. Create virtual environment & install dependencies
+# 2. Create a Python virtual environment & install dependencies
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r requirements-voice.txt
 
-# 3. Create .env from .env.example and set your GEMINI_API_KEY
+# 3. Copy the example config and paste your GEMINI_API_KEY inside .env
 copy .env.example .env
 
-# 4. Launch the Voice + 3D HUD (or run app.py for API-only)
+# 4. Run JARVIS (or double-click Start_JARVIS.bat)
 .venv\Scripts\python -m voice.main
 ```
 
-*(Optional for DroidCam over USB: enable USB Debugging on your Android phone, open DroidCam, and run `adb forward tcp:4747 tcp:4747` before launching.)*
+> **Tip:** Playwright automatically uses your installed **Microsoft Edge** or **Google Chrome** with an isolated persistent profile (`%USERPROFILE%\.jarvis\browser_profile`) — your personal browser settings stay untouched.
+>
+> **DroidCam (optional):** Enable USB Debugging on your phone, open DroidCam, and run `adb forward tcp:4747 tcp:4747`.
 
 First run prints something like:
 ```text
@@ -240,7 +243,14 @@ JARVIS includes a floating desktop HUD featuring a Next.js/Three.js interactive 
 - **Air Draw Mode (`voice/web/components/AirDraw.tsx`)**: Full-screen AR air canvas powered by a 40Hz `/vision.status` stream, One-Euro adaptive jitter filtering, Chaikin spline smoothing, 1- or 2-hand `1-FINGER` / `PINCH` drawing, `NEON` / `RAINBOW` / `MARKER` brushes, `FREEHAND` / `LINE` / `RECT` / `CIRCLE` shapes, `MIRROR` toggle, `UNDO` / `CLEAR`, and `SAVE PNG` export.
 - **Eye Gaze & Facial Expressions (`vision_cam/face_eye.py`)**: MediaPipe `FaceLandmarker` tracking iris gaze (`CENTER`, `LEFT`, `RIGHT`, `UP`, `DOWN`, dwell time) and expressions (`NEUTRAL`, `HAPPY`, `SAD`, `CRYING`, `ANGRY`, `SURPRISED`, `CONFUSED`, `TIRED`, `WINK_LEFT/RIGHT`).
 - **Spatial AR Room Game (`vision_cam/ar_scanner.py`, `voice/web/components/ARGame.tsx`)**: Scans the physical room via your camera to map open spawn zones and obstacles, then lets you aim and shoot AR targets using hand pointing + pinch/fist gestures or mouse clicks over the live `/vision.mjpeg` feed.
-- **Live HUD Camera Panel (`voice/web/`, `voice/ui.py`)**: Streams live MJPEG over `/vision.mjpeg` into an expandable corner/HD widget with `CAM`, `HANDS`, `FACE/EYE`, `TRACING`, and `ACTIONS` toggles (with `ACTIONS` off by default to prevent accidental media triggers).
+- **Live HUD Camera Panel (`voice/web/`, `voice/ui.py`)**: Streams live MJPEG over `/vision.mjpeg` into an expandable corner/HD widget with `CAM`, `HANDS`, `FACE/EYE`, `TRACING`, `MIRROR`, and `ACTIONS` toggles (with `ACTIONS` off by default to prevent accidental media triggers).
+
+### Playwright Browser Engine, Workspace Automation, Drive/Network Suite & SQLite Memory
+- **Playwright Browser Engine (`browser_engine/`, `actions/browser_auto.py`)**: Isolated persistent Edge/Chrome automation with DOM & accessibility-tree inspection, form filling, downloads/uploads, tab control, failure screenshots, untrusted webpage framing (`[UNTRUSTED_WEBPAGE_DATA]`), and 4-tier `LOW/MEDIUM/HIGH/CRITICAL` approval gates. Includes a stateful **Speedtest.net** runner (`speedtest_control`: `start` / `status` / `result` / `cancel`) and a live 3D HUD **Browser Status Badge** (`GET /browser/status`, `POST /browser/cancel`).
+- **Workspace & Desktop Operator (`actions/window_workspace.py`, `actions/gui_operator.py`)**: Named window control (`focus`, `close`, `minimize`, `maximize`, `snap_left`, `snap_right`), multi-window layouts (`side_by_side`, `tile`, `swap_sides`, `undo`), browser tab switching/closing, Gmail compose drafts, real Windows Desktop `create_folder`/`open_folder` (Registry-resolved, OneDrive-safe), and zero-quota local Tesseract OCR word clicking (`click_ui_element`).
+- **Drive, Cleanup & Networking Suite (`actions/sys_admin.py`)**: Fast iterative `os.scandir()` folder-size scanning (`drive_top_items`), drive overview & health, temp cleanup preview & cleaner, listening ports, adapters, ARP/routing tables, DNS flush, ping, and traceroute.
+- **Persistent Local SQLite Memory (`memory_store.py`)**: Zero-latency local database stored at `~/.jarvis/memory.db` keeping searchable facts/preferences and the last `500` conversation turns (automatically blocks secrets like passwords, OTPs, tokens, and API keys).
+- **Live API Voice Upgrades (`voice/live_session.py`)**: IPv4-preferred handshake (fixes slow IPv6 timeouts), automatic reconnect on transient `1011` drops, streaming WSOLA pitch-preserving live mid-sentence speed control, and async multilingual turn transcription (Arabic Tashkeel, Urdu, Roman Hinglish, English).
 
 ---
 

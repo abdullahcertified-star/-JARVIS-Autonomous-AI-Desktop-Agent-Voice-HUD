@@ -1160,11 +1160,13 @@ def play_youtube_video(query: str, browser: str = "") -> str:
     return _format_result(res)
 
 
-def open_url(url: str, browser: str = "") -> str:
-    """Open a specific web URL in the default or specified web browser."""
-    payload = {"action": "open_url", "url": url}
+def open_url(url: str, browser: str = "", new_tab: bool = False) -> str:
+    """Open a specific web URL in the default or specified web browser. Set new_tab=True to open in a new tab without overwriting the current tab."""
+    payload: dict[str, Any] = {"action": "open_url", "url": url}
     if browser:
         payload["browser"] = browser
+    if new_tab:
+        payload["new_tab"] = True
     res = dispatch(payload)
     return _format_result(res)
 
@@ -2270,6 +2272,33 @@ def speedtest_control(operation: str = "start") -> str:
     return _format_result(dispatch({"action": "browser_auto", "operation": mapped}))
 
 
+def system_drive_network(operation: str, drive: str = "C:\\", host: str = "8.8.8.8", limit: int = 10) -> str:
+    """Comprehensive Windows Drive, Disk Cleanup, and Networking command suite.
+    Drive operations: 'drive_overview', 'drive_health', 'drive_cleanup_preview', 'drive_cleanup_temp', 'drive_top_items'.
+    Networking operations: 'net_overview', 'net_adapters', 'net_wifi_status', 'net_active_connections',
+    'net_listening_ports', 'net_route_table', 'net_arp_table', 'net_dns_flush', 'net_dns_cache', 'net_ping', 'net_traceroute'.
+    """
+    payload: dict[str, Any] = {"action": "sys_admin", "operation": operation, "drive": drive, "host": host, "limit": limit}
+    return _format_result(dispatch(payload))
+
+
+def memory_tool(operation: str, key: str = "", value: str = "", query: str = "", category: str = "general") -> str:
+    """Persistent local SQLite memory stored at ~/.jarvis/memory.db (secret-filtered, zero network latency).
+    'operation': 'remember' (key, value), 'recall' (query), 'forget' (key), 'list'.
+    """
+    from memory_store import get_memory_store
+
+    store = get_memory_store()
+    op = (operation or "recall").strip().lower()
+    if op == "remember":
+        return _format_result(store.remember_fact(key, value, category=category))
+    if op == "forget":
+        return _format_result(store.forget_fact(key))
+    if op == "list":
+        return _format_result(store.recall("", limit=12))
+    return _format_result(store.recall(query or key, limit=8))
+
+
 ALL_TOOLS = [
     execute_windows_command,
     search_windows_commands,
@@ -2349,6 +2378,8 @@ ALL_TOOLS = [
     operate_screen,
     browser_automate,
     speedtest_control,
+    system_drive_network,
+    memory_tool,
 ]
 
 
@@ -2786,6 +2817,33 @@ def check_fast_path(text: str) -> Optional[str]:
     if re.search(r"\b(?:do|run|start)\s+(?:the\s+|a\s+)?speed\s*test\b|\bspeed\s*test\s+karo\b", lowered):
         return speedtest_control("start")
 
+    # Drive, cleanup, networking, and persistent memory fast-paths (0 API calls)
+    top_space_m = re.search(
+        r"\b(?:taking\s+(?:too\s+much\s+)?space|largest\s+(?:folders|files|items)|biggest\s+(?:folders|files)|what\s+is\s+using\s+space|(?:sabse\s+)?z[iy]ada\s+space)\b.*\b(?:drive\s+([a-z])|([a-z])\s+drive)\b|\b(?:drive\s+([a-z])|([a-z])\s+drive)\b.*\b(?:taking\s+(?:too\s+much\s+)?space|largest\s+(?:folders|files|items)|biggest\s+(?:folders|files)|space\s+usage|(?:sabse\s+)?z[iy]ada\s+space)\b",
+        lowered,
+    )
+    if top_space_m:
+        letter = next(g for g in top_space_m.groups() if g).upper()
+        return system_drive_network("drive_top_items", drive=f"{letter}:\\")
+    if re.search(r"\b(?:drive\s+(?:status|overview|space)|disk\s+space|check\s+drives)\b", lowered):
+        return system_drive_network("drive_overview")
+    if re.search(r"\b(?:drive\s+health|disk\s+health|smart\s+status)\b", lowered):
+        return system_drive_network("drive_health")
+    if re.search(r"\b(?:cleanup\s+preview|check\s+temp|temp\s+size)\b", lowered):
+        return system_drive_network("drive_cleanup_preview")
+    if re.search(r"\b(?:clean\s+temp|clear\s+temp|temp\s+clean\s+karo)\b", lowered):
+        return system_drive_network("drive_cleanup_temp")
+    if re.search(r"\b(?:listening\s+ports|open\s+ports|network\s+ports)\b", lowered):
+        return system_drive_network("net_listening_ports")
+    if re.search(r"\b(?:route\s+table|routing\s+table)\b", lowered):
+        return system_drive_network("net_route_table")
+    if re.search(r"\b(?:arp\s+table|show\s+arp)\b", lowered):
+        return system_drive_network("net_arp_table")
+    if re.search(r"\b(?:network\s+adapters|net\s+adapters)\b", lowered):
+        return system_drive_network("net_adapters")
+    if re.search(r"\b(?:what\s+do\s+you\s+remember|list\s+memories|show\s+memory)\b", lowered):
+        return memory_tool("list")
+
     return None
 
 
@@ -2900,8 +2958,10 @@ class JarvisAgent:
                             clean_reply = " ".join(sentences[:2])
 
                     from actions.window_workspace import CONTEXT_MEMORY
+                    from memory_store import get_memory_store
 
                     CONTEXT_MEMORY.record(text, clean_reply)
+                    get_memory_store().record_turn(text, clean_reply)
                     return clean_reply
                 except Exception as exc:
                     err_str = str(exc)

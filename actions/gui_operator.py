@@ -41,6 +41,7 @@ _OPERATOR_PROMPT = (
     "- To go to a website URL (e.g. youtube.com, google.com, speedtest.net) in an open browser, FIRST use hotkey 'ctrl+l' (or click the address bar), then type the URL and press Enter.\n"
     "- NEVER repeat the exact same click_and_type text if the previous step already typed it and nothing changed.\n"
     "- NEVER close or navigate away from a website the user already has open unless explicitly asked.\n"
+    "- STOP IMMEDIATELY and return done the instant the requested video opens, a watch?v= URL is visible, or the target button was clicked once — NEVER click another video or repeat clicks after opening one.\n"
     "- If the goal is already visibly achieved on screen, return done with the observed result.\n"
     "- Return ONLY the JSON object."
 )

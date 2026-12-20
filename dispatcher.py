@@ -73,6 +73,7 @@ from actions import (  # noqa: E402,F401
     apps,
     browser,
     browser_auto,
+    sys_admin,
     clipboard,
     command,
     explorer,

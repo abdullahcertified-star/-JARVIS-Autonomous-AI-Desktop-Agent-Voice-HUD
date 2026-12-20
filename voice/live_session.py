@@ -57,11 +57,15 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "RULES:\n"
     "- Use available tools to execute actions on Windows instead of just explaining.\n"
     "- When the user wants you to interact visibly on screen with the mouse and keyboard (e.g. open a browser, go to YouTube/Google, type in the address bar or search bar, click the first video/button/link, or say 'pehla video chala do'), open the app if needed with open_app and then call operate_screen(goal) — NEVER say it is not possible and do NOT open duplicate background tabs.\n"
-    "- When the user wants to open YouTube itself, call open_url('https://www.youtube.com', browser) — NEVER call search_youtube('youtube').\n"
+    "- For ANY Windows system, drive, disk space, temp cleanup, file, folder deletion, process, or networking task (e.g. 'D drive me sabse zyada space kis cheez ne li hai', 'delete AndroidSDK from F drive'), ALWAYS call system_drive_network(...) or run_command(...) in the background — NEVER claim you checked, opened, deleted, or could not find a file/folder unless a tool call actually ran and returned that output in this turn.\n"
+    "- Execute safe actions (opening apps, tabs, URLs, clicking/playing YouTube videos, switching tabs, reading pages/results, scrolling, checking drives/network) IMMEDIATELY without asking permission.\n"
+    "- ONLY ask confirmation before destructive or sensitive actions (deleting files/folders, sending emails/messages, submitting forms, purchases, shutdown/restart).\n"
+    "- When opening a URL in a NEW tab, pass new_tab=true to open_url so the existing tab (like Speedtest) is not overwritten.\n"
     "- When the user wants to play a song/video directly, call play_youtube_video(query, browser) — it reuses the existing browser tab.\n"
     "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
-    "- Never claim an action succeeded unless the tool output confirms it.\n"
+    "- When asked to write content into a file (e.g. an Arabic quote, poem, code, or note), write the ACTUAL real content (never a literal placeholder like 'Arabic quote').\n"
+    "- Never claim an action succeeded unless the tool output confirms it in this turn.\n"
     "- Answer general knowledge and factual questions DIRECTLY from your own knowledge right away—only call search_web_summary when the user explicitly asks to search or asks for live/current events, news, or prices.\n"
     "- Never mention internal tool names (like operate_screen or run_desktop_task) aloud to the user.\n"
     "- Reply in ONE language only per turn (match the user: English OR Urdu/Roman Urdu/Hinglish) — never repeat the same confirmation twice in both English and Urdu.\n"
@@ -140,14 +144,14 @@ _CORE_LIVE_TOOL_NAMES = {
     "click_ui_element",
     "operate_screen",
     "execute_task_plan",
-    "scroll_with_memory",
+    "system_drive_network",
+    "run_command",
     "launch_system_utility",
     "open_windows_settings",
     "get_system_status",
     "set_timer",
     "calculate",
     "take_screenshot",
-    "describe_screen",
     "create_folder",
     "open_folder",
 }
@@ -371,6 +375,7 @@ class LiveVoiceSession:
         self._last_user_text: str = ""
         self._turn_tool_called: bool = False
         self._fallback_inflight: bool = False
+        self._should_reconnect: bool = False
 
     def _check_user_meta(self, text: str) -> Optional[SessionOutcome]:
         """Checks user transcript for confirmation, termination, or standby commands."""
@@ -530,7 +535,12 @@ class LiveVoiceSession:
                         )
                     )
                 except Exception as exc:
-                    logger.warning("Mic audio send failed (%s); ending live session.", exc)
+                    err_s = str(exc).lower()
+                    if "1011" in err_s or "internal error" in err_s:
+                        self._should_reconnect = True
+                        logger.warning("Transient Live API 1011 error (%s); reconnecting...", exc)
+                    else:
+                        logger.warning("Mic audio send failed (%s); ending live session.", exc)
                     self._session_done.set()
                     break
 
@@ -632,6 +642,11 @@ class LiveVoiceSession:
             model_buf.clear()
             if not full_text:
                 return ""
+            # Collapse exact doubled transcripts emitted by Live API after tool calls
+            if len(full_text) >= 12 and len(full_text) % 2 == 0:
+                half = len(full_text) // 2
+                if full_text[:half] == full_text[half:]:
+                    full_text = full_text[:half].strip()
             from voice.pipeline import classify_reply
 
             tone = classify_reply(full_text)
@@ -888,6 +903,19 @@ class LiveVoiceSession:
                         t.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await asyncio.gather(*tasks, return_exceptions=True)
+                if self._should_reconnect and attempt == 0 and not self.stop_event.is_set():
+                    self._should_reconnect = False
+                    self._is_model_speaking = False
+                    self._speaking_until = 0.0
+                    _drain_queue(self._playback_q)
+                    while not self._audio_tx_q.empty():
+                        try:
+                            self._audio_tx_q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                    self._session_done.clear()
+                    await asyncio.sleep(0.3)
+                    continue
                 break
             except Exception as exc:
                 if attempt == 0 and not self.stop_event.is_set() and "handshake" in str(exc).lower():

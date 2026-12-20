@@ -21,6 +21,7 @@ ACTION_SCHEMAS: dict[str, list[str]] = {
     "search_youtube": ["query"],
     "play_youtube": ["query"],
     "browser_auto": ["operation"],
+    "sys_admin": ["operation"],
     "get_news": [],
     "keyboard": ["operation"],
     "mouse": ["operation"],

@@ -25,8 +25,8 @@ from utils.helpers import fail, ok
 _ARGV_LAUNCHABLE_KINDS = {"exe", "lnk"}
 
 
-def _navigate_in_existing_browser(url: str, browser: str | None) -> str | None:
-    """If the requested (or any) browser is already open, navigates its active tab via Ctrl+L."""
+def _navigate_in_existing_browser(url: str, browser: str | None, new_tab: bool = False) -> str | None:
+    """If the requested (or any) browser is already open, navigates its active tab (or opens a new tab when new_tab=True)."""
     try:
         import time
         import keyboard as kb
@@ -39,22 +39,27 @@ def _navigate_in_existing_browser(url: str, browser: str | None) -> str | None:
             if win:
                 _focus_hwnd(win["hwnd"])
                 time.sleep(0.12)
-                kb.send("ctrl+l")
-                time.sleep(0.06)
+                if new_tab:
+                    kb.send("ctrl+t")
+                    time.sleep(0.12)
+                else:
+                    kb.send("ctrl+l")
+                    time.sleep(0.06)
                 pyperclip.copy(url)
                 kb.send("ctrl+v")
                 time.sleep(0.05)
                 kb.send("enter")
-                return f" in existing {win['title']} tab"
+                tab_note = "new tab of" if new_tab else "existing"
+                return f" in {tab_note} {win['title']}"
     except Exception:
         return None
     return None
 
 
-def _open_in_browser(url: str, browser: str | None, reuse_tab: bool = True) -> str:
-    """Opens url, reusing the active tab of an already-open browser to avoid spawning duplicate tabs."""
-    if reuse_tab:
-        reused = _navigate_in_existing_browser(url, browser)
+def _open_in_browser(url: str, browser: str | None, reuse_tab: bool = True, new_tab: bool = False) -> str:
+    """Opens url, reusing the active tab or opening a new tab in an already-open browser."""
+    if reuse_tab or new_tab:
+        reused = _navigate_in_existing_browser(url, browser, new_tab=new_tab)
         if reused:
             return reused
 
@@ -81,7 +86,7 @@ def open_url(data: dict[str, Any]) -> dict[str, Any]:
     if "://" not in url:
         url = f"https://{url}"
 
-    note = _open_in_browser(url, data.get("browser"))
+    note = _open_in_browser(url, data.get("browser"), new_tab=bool(data.get("new_tab", False)))
     return ok(f"Opened {url}{note}")
 
 
