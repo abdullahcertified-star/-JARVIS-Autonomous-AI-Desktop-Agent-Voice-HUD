@@ -81,6 +81,7 @@ def test_build_live_tools_is_focused_with_delegator() -> None:
     assert "open_app" in names
     assert "speedtest_control" in names
     assert "browser_automate" in names
+    assert "system_power" in names
     assert len(tools) < 30
 
 

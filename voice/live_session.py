@@ -64,6 +64,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- When the user wants to play a song/video directly, call play_youtube_video(query, browser) — it reuses the existing browser tab.\n"
     "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
     "- When the user asks to run an internet/Wi-Fi speed test (e.g. 'speed test', 'check internet speed'), call speedtest_control(action='run') — it opens Speedtest, clicks Go, waits for completion, and returns exact Ping/Download/Upload results.\n"
+    "- When the user asks to shut down, restart, sleep, or lock the computer (e.g. 'shut down my computer'), call system_power(operation='shutdown'|'restart'|'sleep'|'lock') directly (ask confirmation only if ambiguous).\n"
     "- When the user says 'open your browser', 'open Playwright browser', or 'apna browser kholo', ALWAYS call run_desktop_task(task='open your browser') to launch JARVIS's built-in Playwright browser.\n"
     "- For ANY browser task inside JARVIS's built-in Playwright browser (opening YouTube/websites, searching inside a page, clicking a result/video like 'second video chala do', typing, scrolling, going back/forward), ALWAYS call browser_automate(...) directly — NEVER claim you searched, clicked, played, or went back without a tool call.\n"
     "- For YouTube inside JARVIS's built-in Playwright browser: call browser_automate(operation='youtube_search', query='...') to search YouTube, browser_automate(operation='youtube_play', index=2) to play the Nth (e.g. 2nd) video, and browser_automate(operation='go_back') to go back.\n"
@@ -152,7 +153,7 @@ _CORE_LIVE_TOOL_NAMES = {
     "execute_task_plan",
     "system_drive_network",
     "run_command",
-    "launch_system_utility",
+    "system_power",
     "open_windows_settings",
     "get_system_status",
     "set_timer",
@@ -819,39 +820,22 @@ class LiveVoiceSession:
         self._session_done.set()
 
     async def _playback_loop(self) -> None:
-        """Streams 24kHz PCM audio chunks via a jitter-buffered callback stream with live mid-sentence speed."""
+        """Streams 24kHz PCM audio chunks directly via blocking stream.write() (no GIL callback stalls)."""
         def _play() -> None:
             stretcher = _PitchPreservingStretcher()
             raw_pending = bytearray()
             last_gen = self._barge_in_gen
             jitter_ready = False
             jitter_wait_start = 0.0
-            # ~200ms raw pre-buffer + 600ms ring capacity absorbs WebSocket jitter cleanly
-            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.20)
-            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.60)
-            slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.04)  # ~40ms slices
-
-            def _audio_cb(outdata: bytearray, frames: int, _time_info: Any, _status: Any) -> None:
-                need = frames * 2
-                with self._pcm_ring_lock:
-                    avail = len(self._pcm_ring)
-                    if not jitter_ready or avail == 0:
-                        outdata[:] = b"\x00" * need
-                        return
-                    take = min(need, avail)
-                    outdata[:take] = self._pcm_ring[:take]
-                    del self._pcm_ring[:take]
-                if take < need:
-                    outdata[take:] = b"\x00" * (need - take)
+            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.08)  # 80ms clean pre-buffer
+            slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.04)  # 40ms chunks for fast barge-in
 
             with sd.RawOutputStream(
                 samplerate=_LIVE_OUTPUT_RATE,
                 channels=1,
                 dtype="int16",
-                blocksize=960,
-                latency="high",
-                callback=_audio_cb,
-            ):
+                latency="low",
+            ) as stream:
                 while not self.stop_event.is_set() and (
                     not self._session_done.is_set() or not self._playback_q.empty() or len(raw_pending) > 0
                 ):
@@ -860,6 +844,9 @@ class LiveVoiceSession:
                         raw_pending.clear()
                         stretcher.reset()
                         jitter_ready = False
+                        with contextlib.suppress(Exception):
+                            stream.abort()
+                            stream.start()
 
                     # Drain all currently queued network chunks into raw_pending without blocking
                     pulled = False
@@ -886,41 +873,28 @@ class LiveVoiceSession:
 
                     now = time.monotonic()
                     if not jitter_ready and len(raw_pending) > 0:
-                        if len(raw_pending) >= jitter_target_bytes or (now - jitter_wait_start) >= 0.20:
+                        if len(raw_pending) >= jitter_target_bytes or (now - jitter_wait_start) >= 0.09:
                             jitter_ready = True
 
-                    with self._pcm_ring_lock:
-                        ring_len = len(self._pcm_ring)
-
-                    if jitter_ready and ring_len == 0 and len(raw_pending) > 0 and len(raw_pending) < (jitter_target_bytes // 2):
-                        # Re-buffer briefly on mid-speech underrun instead of micro-stuttering
-                        jitter_ready = False
-                        jitter_wait_start = now
-
-                    if len(raw_pending) > 0 and ring_len < max_ring_bytes:
+                    if jitter_ready and len(raw_pending) > 0:
                         take = min(slice_bytes, len(raw_pending))
                         raw_slice = bytes(raw_pending[:take])
                         del raw_pending[:take]
                         speed = max(0.75, min(1.5, float(getattr(config, "LIVE_VOICE_SPEED", 1.0))))
                         out_chunk = stretcher.process(raw_slice, speed) if abs(speed - 1.0) >= 0.03 else raw_slice
                         if out_chunk:
-                            with self._pcm_ring_lock:
-                                self._pcm_ring.extend(out_chunk)
                             chunk_sec = len(out_chunk) / float(_LIVE_OUTPUT_RATE * 2)
-                            self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.65)
+                            self._speaking_until = max(self._speaking_until, now + chunk_sec + 0.55)
+                            try:
+                                stream.write(out_chunk)
+                            except Exception:
+                                pass
                         continue
 
                     if not pulled:
-                        if jitter_ready and ring_len == 0 and len(raw_pending) == 0 and not self._is_model_speaking:
+                        if jitter_ready and len(raw_pending) == 0 and not self._is_model_speaking:
                             jitter_ready = False
                         time.sleep(0.005)
-
-                # Wait briefly for remaining ring buffer to finish playing on clean shutdown
-                while not self.stop_event.is_set():
-                    with self._pcm_ring_lock:
-                        if not self._pcm_ring:
-                            break
-                    time.sleep(0.02)
 
         await asyncio.to_thread(_play)
 
