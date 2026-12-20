@@ -63,6 +63,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- When opening a URL in a NEW tab, pass new_tab=true to open_url so the existing tab (like Speedtest) is not overwritten.\n"
     "- When the user wants to play a song/video directly, call play_youtube_video(query, browser) — it reuses the existing browser tab.\n"
     "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
+    "- When the user asks to run an internet/Wi-Fi speed test (e.g. 'speed test', 'check internet speed'), call speedtest_control(action='run') — it opens Speedtest, clicks Go, waits for completion, and returns exact Ping/Download/Upload results.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- When asked to write content into a file (e.g. an Arabic quote, poem, code, or note), write the ACTUAL real content (never a literal placeholder like 'Arabic quote').\n"
     "- Never claim an action succeeded unless the tool output confirms it in this turn.\n"
@@ -89,6 +90,7 @@ _KWARG_ALIASES: dict[str, tuple[str, ...]] = {
     "query": ("q", "search", "topic", "text"),
     "url": ("link", "site", "website"),
     "path": ("file", "filepath", "folder", "dir", "directory"),
+    "label": ("text", "name", "button", "target", "element", "query"),
 }
 
 
@@ -128,7 +130,7 @@ def _invoke_tool(fn: Any, args: dict[str, Any]) -> Any:
 _CORE_LIVE_TOOL_NAMES = {
     "open_app",
     "close_app",
-    "open_drive",
+    "speedtest_control",
     "open_url",
     "search_google",
     "play_youtube_video",
@@ -406,7 +408,15 @@ class LiveVoiceSession:
                 output = f"Unknown tool: {name}"
             else:
                 try:
-                    tool_timeout = 45.0 if name in ("operate_screen", "execute_task_plan", "run_desktop_task") else 15.0
+                    tool_timeout = (
+                        90.0
+                        if name == "speedtest_control"
+                        else (
+                            45.0
+                            if name in ("operate_screen", "execute_task_plan", "run_desktop_task", "system_drive_network", "browser_automate")
+                            else 15.0
+                        )
+                    )
                     result = await asyncio.wait_for(asyncio.to_thread(_invoke_tool, fn, args), timeout=tool_timeout)
                     output = str(result)
                 except asyncio.TimeoutError:
@@ -908,6 +918,7 @@ class LiveVoiceSession:
                 else genai.Client(api_key=config.GEMINI_API_KEY)
             )
             retrying_this = False
+            is_reconnect = False
             for attempt in range(2):
                 try:
                     async with client.aio.live.connect(model=cand_model, config=live_cfg) as session:
@@ -917,6 +928,19 @@ class LiveVoiceSession:
                             asyncio.create_task(self._playback_loop()),
                             asyncio.create_task(self._send_video_loop(session)),
                         ]
+                        if not is_reconnect:
+                            with contextlib.suppress(Exception):
+                                await session.send_client_content(
+                                    turns=types.Content(
+                                        role="user",
+                                        parts=[
+                                            types.Part.from_text(
+                                                text="[Session Started]: Greet Sir Abdullah briefly with 'At your service, Sir Abdullah.'"
+                                            )
+                                        ],
+                                    ),
+                                    turn_complete=True,
+                                )
                         await self._session_done.wait()
                         for t in tasks:
                             t.cancel()
@@ -924,6 +948,7 @@ class LiveVoiceSession:
                             await asyncio.gather(*tasks, return_exceptions=True)
                     if self._should_reconnect and attempt == 0 and not self.stop_event.is_set():
                         self._should_reconnect = False
+                        is_reconnect = True
                         self._is_model_speaking = False
                         self._speaking_until = 0.0
                         _drain_queue(self._playback_q)

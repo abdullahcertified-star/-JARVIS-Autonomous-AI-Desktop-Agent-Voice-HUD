@@ -284,6 +284,11 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
                     farewell = "Positive sir, terminating all processes and shutting down. Goodbye, Sir Abdullah."
                     print(f"Jarvis: {farewell}")
                     window.add_message("jarvis", farewell, "positive")
+                    window.set_state("speaking")
+                    try:
+                        speaker.say(farewell)
+                    except Exception:
+                        pass
                     stop_event.set()
                     window.close()
                     raise StopRequested

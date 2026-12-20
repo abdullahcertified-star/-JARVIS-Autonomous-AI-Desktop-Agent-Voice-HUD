@@ -65,9 +65,13 @@ def test_invoke_tool_adapts_kwarg_aliases() -> None:
     def fake_folder(name: str, location: str = "desktop") -> str:
         return f"folder:{name}:{location}"
 
+    def fake_click(label: str, smart_mouse: bool = False) -> str:
+        return f"click:{label}:{smart_mouse}"
+
     assert live_session._invoke_tool(fake_exec, {"command": "cmd"}) == "exec:cmd:False"
     assert live_session._invoke_tool(fake_drive, {"drive": "D"}) == "drive:D"
     assert live_session._invoke_tool(fake_folder, {"folder_name": "Megamaru", "path": "desktop"}) == "folder:Megamaru:desktop"
+    assert live_session._invoke_tool(fake_click, {"text": "Go", "smart_mouse": True}) == "click:Go:True"
 
 
 def test_build_live_tools_is_focused_with_delegator() -> None:
@@ -75,6 +79,7 @@ def test_build_live_tools_is_focused_with_delegator() -> None:
     names = {fn.__name__ for fn in tools}
     assert "run_desktop_task" in names
     assert "open_app" in names
+    assert "speedtest_control" in names
     assert len(tools) < 30
 
 

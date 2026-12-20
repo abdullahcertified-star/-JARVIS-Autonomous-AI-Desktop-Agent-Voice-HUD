@@ -18,10 +18,13 @@ from actions.screenshot import capture_image
 from utils.helpers import fail, ok
 
 _OPERATOR_MODELS = (
-    "gemini-2.5-flash-lite",
     "gemini-flash-lite-latest",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
     "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
 )
 
 _OPERATOR_PROMPT = (
@@ -140,7 +143,10 @@ def operate_screen(goal: str, max_steps: int = 6, move_cursor: bool = False) -> 
     if not config.GEMINI_API_KEY:
         return fail("GEMINI_API_KEY is not configured.")
 
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    client = genai.Client(
+        api_key=config.GEMINI_API_KEY,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
     steps_limit = max(1, min(12, int(max_steps)))
     history: list[str] = []
     last_typed_text: str = ""
