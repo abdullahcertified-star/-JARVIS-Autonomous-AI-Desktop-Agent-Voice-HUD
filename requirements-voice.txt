@@ -8,4 +8,5 @@ opencv-python>=4.10.0
 mediapipe>=0.10.20
 edge-tts>=6.1.0
 pywebview>=5.0.0
+SpeechRecognition>=3.10.0
 
