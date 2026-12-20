@@ -193,8 +193,8 @@ class VisionRuntime:
                         import cv2
 
                         ai_frame = (
-                            cv2.resize(frame, (426, 240))
-                            if frame.shape[1] > 426 and hasattr(cv2, "resize")
+                            cv2.resize(frame, (384, 216))
+                            if frame.shape[1] > 384 and hasattr(cv2, "resize")
                             else frame
                         )
                         if self.hand_tracking_enabled:
@@ -202,11 +202,20 @@ class VisionRuntime:
                         else:
                             g_ev, hands = GestureEvent(timestamp=ts), []
 
-                        # FaceLandmarker is ~2x heavier than HandLandmarker; run every 2nd cycle
-                        # when hand tracking is also enabled so hands stay snappy on slower CPUs.
+                        # Publish hand landmarks immediately so gestures never wait on FaceLandmarker
+                        with self._overlay_lock:
+                            self._cached_overlay = (g_ev, hands, last_face_lms if self.face_tracking_enabled else [])
+
+                        # FaceLandmarker is ~2x heavier than HandLandmarker; run on 256x144 every 2nd cycle
+                        # when hand tracking is also enabled (landmarks are normalized 0..1).
                         run_face = self.face_tracking_enabled and (not self.hand_tracking_enabled or (cycle % 2 == 0))
                         if run_face:
-                            last_f_ev, last_face_lms = self.face_analyzer.analyze(ai_frame, now=ts, return_landmarks=True)
+                            face_frame = (
+                                cv2.resize(ai_frame, (256, 144))
+                                if ai_frame.shape[1] > 256 and hasattr(cv2, "resize")
+                                else ai_frame
+                            )
+                            last_f_ev, last_face_lms = self.face_analyzer.analyze(face_frame, now=ts, return_landmarks=True)
                         elif not self.face_tracking_enabled:
                             last_f_ev, last_face_lms = FaceEyeEvent(timestamp=ts), []
 
@@ -286,7 +295,11 @@ class VisionRuntime:
                             g_ev, hands, face_lms = self._cached_overlay
 
                         if self.preview_hd:
-                            base_img = frame
+                            if frame.shape[1] > 720 and hasattr(cv2, "resize"):
+                                h_f, w_f = frame.shape[:2]
+                                base_img = cv2.resize(frame, (720, max(1, int(round(h_f * 720.0 / w_f)))))
+                            else:
+                                base_img = frame
                             jpeg_q = 72
                         else:
                             base_img = cv2.resize(frame, (480, 270))
