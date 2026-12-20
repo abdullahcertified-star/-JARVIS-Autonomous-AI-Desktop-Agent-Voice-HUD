@@ -2460,6 +2460,15 @@ def check_fast_path(text: str) -> Optional[str]:
     if any(k in lowered for k in ("کون ہو تم", "تم کون ہو", "اپنا نام بتاؤ")):
         return "Jee Sir Abdullah, main JARVIS hoon, aapka personal AI assistant. Batayein, kya hukum hai?"
 
+    # 0.3 Built-in Playwright browser launch: "open your browser", "open playwright browser", "apna browser kholo"
+    if re.search(
+        r"\b(?:open|launch|start)\s+(?:your|the\s+playwright|playwright|built[- ]?in|internal)\s+browser\b"
+        r"|\bapna\s+browser\s+(?:kholo|open\s+karo|chalao)\b"
+        r"|\bplaywright\s+browser\s+(?:kholo|open\s+karo|chalao)\b",
+        lowered,
+    ):
+        return browser_automate("open_url", url="https://www.google.com")
+
     # 0.9 MAC Address queries: "what is my mac address", "tell me my mac address", "what's my mac", "mac address"
     if re.search(r"\bmac\s+(?:hardware\s+)?address\b|\bwhat(?:'s|\s+is)\s+(?:my\s+)?mac\b|\bmy\s+mac\b", lowered) or clean_alpha in ("macaddress", "whatismymacaddress", "mymacaddress", "macaddr"):
         if any(k in lowered for k in ("how", "process", "command", "commands", "method", "steps", "kaise")):

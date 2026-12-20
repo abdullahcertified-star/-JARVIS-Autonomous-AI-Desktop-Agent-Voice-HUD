@@ -93,6 +93,24 @@ def test_is_terminate_command_handles_variants_and_indic_scripts() -> None:
     assert not _is_terminate_command("hello how are you")
 
 
+def test_open_your_browser_fast_path_triggers_playwright(monkeypatch) -> None:
+    import agent
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_browser_automate(operation: str, url: str = "", **kwargs) -> str:
+        calls.append((operation, url))
+        return "Positive sir, built-in browser opened."
+
+    monkeypatch.setattr(agent, "browser_automate", fake_browser_automate)
+    res = agent.check_fast_path("Jarvis, open your browser")
+    assert res == "Positive sir, built-in browser opened."
+    assert calls == [("open_url", "https://www.google.com")]
+
+    assert agent.check_fast_path("apna browser kholo") == "Positive sir, built-in browser opened."
+    assert agent.check_fast_path("open playwright browser") == "Positive sir, built-in browser opened."
+
+
 def test_needs_agent_fallback_detects_missed_actions() -> None:
     assert live_session._needs_agent_fallback("open chrome", "I cannot do that right now.") is True
     assert live_session._needs_agent_fallback("No song is playing.", "Sorry, nothing is playing.") is False

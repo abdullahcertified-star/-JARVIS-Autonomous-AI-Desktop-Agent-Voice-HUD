@@ -64,6 +64,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- When the user wants to play a song/video directly, call play_youtube_video(query, browser) — it reuses the existing browser tab.\n"
     "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
     "- When the user asks to run an internet/Wi-Fi speed test (e.g. 'speed test', 'check internet speed'), call speedtest_control(action='run') — it opens Speedtest, clicks Go, waits for completion, and returns exact Ping/Download/Upload results.\n"
+    "- When the user says 'open your browser', 'open Playwright browser', or 'apna browser kholo', ALWAYS call run_desktop_task(task='open your browser') to launch JARVIS's built-in Playwright browser.\n"
     "- If the user asks to terminate, exit, or quit JARVIS itself (e.g. 'terminate yourself'), do NOT call tools or stall; termination is handled immediately.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- When asked to write content into a file (e.g. an Arabic quote, poem, code, or note), write the ACTUAL real content (never a literal placeholder like 'Arabic quote').\n"
