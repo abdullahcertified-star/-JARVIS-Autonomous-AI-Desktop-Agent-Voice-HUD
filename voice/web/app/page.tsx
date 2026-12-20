@@ -192,71 +192,182 @@ export default function Page() {
                 </div>
               </div>
 
-              {visionOpts.camera_enabled ? (
-                <img
-                  src="/vision.mjpeg"
-                  alt="JARVIS Camera"
-                  style={{
-                    width: "100%",
-                    height: camExpanded ? "calc(100% - 76px)" : "140px",
-                    flex: camExpanded ? 1 : undefined,
-                    objectFit: "contain",
-                    background: "#040810",
-                    borderRadius: "8px",
-                    marginBottom: "8px",
-                  }}
-                />
-              ) : (
-                <div
-                  style={{
-                    width: "100%",
-                    height: camExpanded ? "calc(100% - 76px)" : "90px",
-                    flex: camExpanded ? 1 : undefined,
-                    borderRadius: "8px",
-                    background: "rgba(4, 9, 16, 0.8)",
-                    border: "1px dashed rgba(95, 214, 255, 0.2)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "#64748b",
-                    fontSize: "11px",
-                    fontFamily: "monospace",
-                    marginBottom: "8px",
-                  }}
-                >
-                  {visionOpts.camera_enabled ? "Connecting camera..." : "Camera Off"}
-                </div>
-              )}
+              {camExpanded ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "12px", flex: 1, minHeight: 0 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", width: "136px", flexShrink: 0 }}>
+                    {(
+                      [
+                        ["hand_tracking_enabled", "HANDS"],
+                        ["face_tracking_enabled", "FACE/EYE"],
+                        ["show_tracing", "TRACING"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        onClick={() => toggleVisionOpt(k)}
+                        style={{
+                          fontSize: "10px",
+                          fontFamily: "monospace",
+                          padding: "8px 10px",
+                          borderRadius: "6px",
+                          border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
+                          background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
+                          color: visionOpts[k] ? "#e0f7ff" : "#64748b",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {lbl}: {visionOpts[k] ? "ON" : "OFF"}
+                      </button>
+                    ))}
+                  </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
-                {(
-                  [
-                    ["hand_tracking_enabled", "HANDS"],
-                    ["face_tracking_enabled", "FACE/EYE"],
-                    ["show_tracing", "TRACING"],
-                    ["gesture_actions_enabled", "ACTIONS"],
-                    ["camera_mirror", "MIRROR"],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => toggleVisionOpt(k)}
-                    style={{
-                      flex: "1 1 45%",
-                      fontSize: "10px",
-                      fontFamily: "monospace",
-                      padding: "4px 6px",
-                      borderRadius: "6px",
-                      border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
-                      background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
-                      color: visionOpts[k] ? "#e0f7ff" : "#64748b",
-                      cursor: "pointer",
-                    }}
-                  >
-                    {lbl}: {visionOpts[k] ? "ON" : "OFF"}
-                  </button>
-                ))}
-              </div>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, height: "100%", gap: "8px" }}>
+                    {visionOpts.camera_enabled ? (
+                      <img
+                        src="/vision.mjpeg"
+                        alt="JARVIS Camera"
+                        style={{
+                          width: "100%",
+                          flex: 1,
+                          minHeight: 0,
+                          objectFit: "contain",
+                          background: "#040810",
+                          borderRadius: "8px",
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: "100%",
+                          flex: 1,
+                          borderRadius: "8px",
+                          background: "rgba(4, 9, 16, 0.8)",
+                          border: "1px dashed rgba(95, 214, 255, 0.2)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          color: "#64748b",
+                          fontSize: "11px",
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        Camera Off
+                      </div>
+                    )}
+                    {vision.camera_active && (
+                      <div
+                        style={{
+                          alignSelf: "center",
+                          padding: "5px 14px",
+                          borderRadius: "999px",
+                          background: "rgba(10, 22, 38, 0.88)",
+                          border: "1px solid rgba(95, 214, 255, 0.35)",
+                          color: "#9be7ff",
+                          fontSize: "11px",
+                          letterSpacing: "0.06em",
+                          fontFamily: "monospace",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        CAM LIVE · GAZE: {vision.gaze} · EXPR: {vision.expression} · HAND: {vision.gesture}
+                        {vision.movement !== "STILL" ? ` (${vision.movement})` : ""}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", width: "136px", flexShrink: 0 }}>
+                    {(
+                      [
+                        ["gesture_actions_enabled", "ACTIONS"],
+                        ["camera_mirror", "MIRROR"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        onClick={() => toggleVisionOpt(k)}
+                        style={{
+                          fontSize: "10px",
+                          fontFamily: "monospace",
+                          padding: "8px 10px",
+                          borderRadius: "6px",
+                          border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
+                          background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
+                          color: visionOpts[k] ? "#e0f7ff" : "#64748b",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {lbl}: {visionOpts[k] ? "ON" : "OFF"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {visionOpts.camera_enabled ? (
+                    <img
+                      src="/vision.mjpeg"
+                      alt="JARVIS Camera"
+                      style={{
+                        width: "100%",
+                        height: "140px",
+                        objectFit: "contain",
+                        background: "#040810",
+                        borderRadius: "8px",
+                        marginBottom: "8px",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "100%",
+                        height: "90px",
+                        borderRadius: "8px",
+                        background: "rgba(4, 9, 16, 0.8)",
+                        border: "1px dashed rgba(95, 214, 255, 0.2)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "#64748b",
+                        fontSize: "11px",
+                        fontFamily: "monospace",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      {visionOpts.camera_enabled ? "Connecting camera..." : "Camera Off"}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+                    {(
+                      [
+                        ["hand_tracking_enabled", "HANDS"],
+                        ["face_tracking_enabled", "FACE/EYE"],
+                        ["show_tracing", "TRACING"],
+                        ["gesture_actions_enabled", "ACTIONS"],
+                        ["camera_mirror", "MIRROR"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        onClick={() => toggleVisionOpt(k)}
+                        style={{
+                          flex: "1 1 45%",
+                          fontSize: "10px",
+                          fontFamily: "monospace",
+                          padding: "4px 6px",
+                          borderRadius: "6px",
+                          border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
+                          background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
+                          color: visionOpts[k] ? "#e0f7ff" : "#64748b",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {lbl}: {visionOpts[k] ? "ON" : "OFF"}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
