@@ -826,9 +826,9 @@ class LiveVoiceSession:
             last_gen = self._barge_in_gen
             jitter_ready = False
             jitter_wait_start = 0.0
-            # ~160ms raw pre-buffer + 280ms ring capacity prevents WebSocket burst stutter
-            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.16)
-            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.28)
+            # ~200ms raw pre-buffer + 600ms ring capacity absorbs WebSocket jitter cleanly
+            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.20)
+            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.60)
             slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.04)  # ~40ms slices
 
             def _audio_cb(outdata: bytearray, frames: int, _time_info: Any, _status: Any) -> None:
@@ -848,7 +848,7 @@ class LiveVoiceSession:
                 samplerate=_LIVE_OUTPUT_RATE,
                 channels=1,
                 dtype="int16",
-                blocksize=0,
+                blocksize=960,
                 latency="high",
                 callback=_audio_cb,
             ):
@@ -886,11 +886,16 @@ class LiveVoiceSession:
 
                     now = time.monotonic()
                     if not jitter_ready and len(raw_pending) > 0:
-                        if len(raw_pending) >= jitter_target_bytes or (now - jitter_wait_start) >= 0.14:
+                        if len(raw_pending) >= jitter_target_bytes or (now - jitter_wait_start) >= 0.20:
                             jitter_ready = True
 
                     with self._pcm_ring_lock:
                         ring_len = len(self._pcm_ring)
+
+                    if jitter_ready and ring_len == 0 and len(raw_pending) > 0 and len(raw_pending) < (jitter_target_bytes // 2):
+                        # Re-buffer briefly on mid-speech underrun instead of micro-stuttering
+                        jitter_ready = False
+                        jitter_wait_start = now
 
                     if len(raw_pending) > 0 and ring_len < max_ring_bytes:
                         take = min(slice_bytes, len(raw_pending))
