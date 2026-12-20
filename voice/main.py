@@ -280,6 +280,14 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
 
             # 1b. REAL-TIME GEMINI LIVE API SESSION (zero-latency bidirectional audio)
             if live_enabled:
+                wake_greeting = "At your service, Sir Abdullah."
+                print(f"Jarvis: {wake_greeting}")
+                window.add_message("jarvis", wake_greeting, "positive")
+                window.set_state("speaking")
+                try:
+                    speaker.say(wake_greeting)
+                except Exception:
+                    pass
                 from voice.live_session import run_live_session
                 outcome = run_live_session(window, stop_event, vision_runtime=vision_runtime)
                 if outcome == "terminate":

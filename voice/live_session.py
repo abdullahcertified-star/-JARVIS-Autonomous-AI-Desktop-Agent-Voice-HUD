@@ -995,20 +995,6 @@ class LiveVoiceSession:
             for attempt in range(4):
                 try:
                     async with client.aio.live.connect(model=cand_model, config=live_cfg) as session:
-                        if not is_reconnect:
-                            with contextlib.suppress(Exception):
-                                async with self._ws_send_lock:
-                                    await session.send_client_content(
-                                        turns=types.Content(
-                                            role="user",
-                                            parts=[
-                                                types.Part.from_text(
-                                                    text="[Session Started]: Greet Sir Abdullah briefly with 'At your service, Sir Abdullah.'"
-                                                )
-                                            ],
-                                        ),
-                                        turn_complete=True,
-                                    )
                         tasks = [
                             asyncio.create_task(self._send_mic_loop(session)),
                             asyncio.create_task(self._receive_loop(session, client=client)),

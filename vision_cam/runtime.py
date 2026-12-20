@@ -205,7 +205,12 @@ class VisionRuntime:
 
                         self.fusion.update(g_ev, f_ev, now=ts)
                         if self.gesture_actions_enabled:
-                            self.fusion.handle_standalone_gesture(g_ev, window=self.window, now=ts)
+                            threading.Thread(
+                                target=self.fusion.handle_standalone_gesture,
+                                args=(g_ev,),
+                                kwargs={"window": self.window, "now": ts},
+                                daemon=True,
+                            ).start()
 
                         with self._overlay_lock:
                             self._cached_overlay = (g_ev, hands, face_lms)
