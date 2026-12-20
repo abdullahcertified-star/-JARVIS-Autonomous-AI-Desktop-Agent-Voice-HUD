@@ -39,6 +39,7 @@ class VisionRuntime:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._analysis_thread: Optional[threading.Thread] = None
+        self._face_thread: Optional[threading.Thread] = None
         self._preview_lock = threading.Lock()
         self._preview_cond = threading.Condition(self._preview_lock)
         self._preview_seq: int = 0
@@ -46,6 +47,8 @@ class VisionRuntime:
         self._latest_jpeg_bytes: bytes = b""
         self._overlay_lock = threading.Lock()
         self._cached_overlay: tuple[Optional[GestureEvent], list[Any], list[Any]] = (None, [], [])
+        self._face_lock = threading.Lock()
+        self._latest_face: tuple[FaceEyeEvent, list[Any]] = (FaceEyeEvent(), [])
 
         self.camera_enabled: bool = bool(force or config.CAMERA_ENABLED)
         self.hand_tracking_enabled: bool = True
@@ -84,6 +87,8 @@ class VisionRuntime:
         self._thread.start()
         self._analysis_thread = threading.Thread(target=self._analysis_loop, daemon=True)
         self._analysis_thread.start()
+        self._face_thread = threading.Thread(target=self._face_loop, daemon=True)
+        self._face_thread.start()
         return self
 
     def stop(self) -> None:
@@ -95,8 +100,11 @@ class VisionRuntime:
             self._thread.join(timeout=2.0)
         if self._analysis_thread is not None and self._analysis_thread.is_alive():
             self._analysis_thread.join(timeout=2.0)
+        if self._face_thread is not None and self._face_thread.is_alive():
+            self._face_thread.join(timeout=2.0)
         self._thread = None
         self._analysis_thread = None
+        self._face_thread = None
         self.stream.stop()
         self.gesture_analyzer.close()
         self.face_analyzer.close()
@@ -169,14 +177,48 @@ class VisionRuntime:
         _, frame = item
         return scan_room_frame(frame)
 
-    def _analysis_loop(self) -> None:
-        """Runs MediaPipe hand/face analysis with adaptive pacing so slower CPUs stay responsive."""
+    def _face_loop(self) -> None:
+        """Runs FaceLandmarker independently at ~8 FPS on 256x144 so it never stalls hands."""
         last_ts = 0.0
-        cycle = 0
-        last_f_ev = FaceEyeEvent()
-        last_face_lms: list[Any] = []
+        interval = 1.0 / 8.0
         while not self._stop_event.is_set():
-            target_fps = float(max(6, min(config.CAMERA_FPS, 15)))
+            t0 = time.monotonic()
+            if not self.camera_enabled or not self.face_tracking_enabled:
+                with self._face_lock:
+                    self._latest_face = (FaceEyeEvent(timestamp=time.time()), [])
+                self._stop_event.wait(0.2)
+                continue
+
+            item = self.stream.get_latest_frame()
+            if item is not None:
+                ts, frame = item
+                if ts != last_ts:
+                    last_ts = ts
+                    try:
+                        import cv2
+
+                        face_frame = (
+                            cv2.resize(frame, (256, 144))
+                            if frame.shape[1] > 256 and hasattr(cv2, "resize")
+                            else frame
+                        )
+                        f_ev, face_lms = self.face_analyzer.analyze(face_frame, now=ts, return_landmarks=True)
+                        with self._face_lock:
+                            self._latest_face = (f_ev, face_lms)
+                        with self._overlay_lock:
+                            prev_g, prev_hands, _ = self._cached_overlay
+                            self._cached_overlay = (prev_g, prev_hands, face_lms)
+                    except Exception as exc:
+                        logger.debug("VisionRuntime face loop error: %s", exc)
+
+            elapsed = time.monotonic() - t0
+            self._stop_event.wait(max(0.03, interval - elapsed))
+
+    def _analysis_loop(self) -> None:
+        """Runs HandLandmarker independently with adaptive pacing so gestures stay instant."""
+        last_ts = 0.0
+        while not self._stop_event.is_set():
+            target_fps = float(max(8, min(config.CAMERA_FPS, 15)))
             interval = 1.0 / target_fps
             t0 = time.monotonic()
             if not self.camera_enabled:
@@ -188,13 +230,12 @@ class VisionRuntime:
                 ts, frame = item
                 if ts != last_ts:
                     last_ts = ts
-                    cycle += 1
                     try:
                         import cv2
 
                         ai_frame = (
-                            cv2.resize(frame, (384, 216))
-                            if frame.shape[1] > 384 and hasattr(cv2, "resize")
+                            cv2.resize(frame, (320, 180))
+                            if frame.shape[1] > 320 and hasattr(cv2, "resize")
                             else frame
                         )
                         if self.hand_tracking_enabled:
@@ -202,24 +243,8 @@ class VisionRuntime:
                         else:
                             g_ev, hands = GestureEvent(timestamp=ts), []
 
-                        # Publish hand landmarks immediately so gestures never wait on FaceLandmarker
-                        with self._overlay_lock:
-                            self._cached_overlay = (g_ev, hands, last_face_lms if self.face_tracking_enabled else [])
-
-                        # FaceLandmarker is ~2x heavier than HandLandmarker; run on 256x144 every 2nd cycle
-                        # when hand tracking is also enabled (landmarks are normalized 0..1).
-                        run_face = self.face_tracking_enabled and (not self.hand_tracking_enabled or (cycle % 2 == 0))
-                        if run_face:
-                            face_frame = (
-                                cv2.resize(ai_frame, (256, 144))
-                                if ai_frame.shape[1] > 256 and hasattr(cv2, "resize")
-                                else ai_frame
-                            )
-                            last_f_ev, last_face_lms = self.face_analyzer.analyze(face_frame, now=ts, return_landmarks=True)
-                        elif not self.face_tracking_enabled:
-                            last_f_ev, last_face_lms = FaceEyeEvent(timestamp=ts), []
-
-                        f_ev, face_lms = last_f_ev, last_face_lms
+                        with self._face_lock:
+                            f_ev, face_lms = self._latest_face
 
                         self.fusion.update(g_ev, f_ev, now=ts)
                         if self.gesture_actions_enabled:

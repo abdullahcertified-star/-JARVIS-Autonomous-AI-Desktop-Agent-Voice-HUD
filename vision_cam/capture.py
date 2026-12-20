@@ -91,13 +91,11 @@ class CameraStream:
         self.stop()
 
     def get_latest_frame(self) -> Optional[tuple[float, np.ndarray]]:
-        """Returns (timestamp, frame_copy) or None if no frame is available."""
+        """Returns (timestamp, frame) without copying; callers must treat frame as read-only."""
         with self._lock:
             if self._latest is None:
                 return None
-            ts, frame = self._latest
-            out = frame.copy()
-        return ts, out
+            return self._latest
 
     def _open_device(self, cv2_mod: Any) -> Any:
         cap, _backend = _open_capture(cv2_mod, self.source)
