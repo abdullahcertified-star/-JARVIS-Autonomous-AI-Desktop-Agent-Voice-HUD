@@ -58,7 +58,34 @@ if %errorlevel%==0 (
     adb forward tcp:4747 tcp:4747 >nul 2>nul
 )
 
-REM 5. Launch JARVIS Voice + 3D HUD
+REM 5. Build 3D HUD web app if not built yet
+if not exist "voice\web\out\index.html" (
+    where npm >nul 2>nul
+    if errorlevel 1 (
+        echo [ERROR] Node.js / npm not found in PATH. Install Node.js to build voice\web.
+        pause
+        exit /b 1
+    )
+    echo [Setup] Building J.A.R.V.I.S. 3D HUD ^(first run^)...
+    pushd "voice\web"
+    call npm install
+    if errorlevel 1 (
+        popd
+        echo [ERROR] npm install failed in voice\web.
+        pause
+        exit /b 1
+    )
+    call npm run build
+    if errorlevel 1 (
+        popd
+        echo [ERROR] npm run build failed in voice\web.
+        pause
+        exit /b 1
+    )
+    popd
+)
+
+REM 6. Launch JARVIS Voice + 3D HUD
 echo [Launch] Starting J.A.R.V.I.S...
 .venv\Scripts\python -m voice.main
 
