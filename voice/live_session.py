@@ -73,7 +73,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- Reply in ONE language only per turn (match the user: English OR Urdu/Roman Urdu/Hinglish) — never repeat the same confirmation twice in both English and Urdu.\n"
     "- Speak in 1-2 crisp, natural sentences unless detailed explanation is requested.\n"
     "- In English: prefix successes with 'Positive sir,' and failures with 'Negative sir,'.\n"
-    "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts)."
+    "- In Urdu / Roman Urdu / Hinglish: prefix with 'Jee Sir,' and interpret speech accurately in English/Urdu/Hinglish (never confuse Urdu with unrelated scripts); enunciate every Urdu/Hinglish word clearly (avoid slurring words like 'boliye'—prefer crisp acknowledgments like 'Jee Sir, farmaiye.' or 'Jee Sir, kya hukum hai?')."
 )
 
 SessionOutcome = Literal["standby", "terminate", "fallback"]
