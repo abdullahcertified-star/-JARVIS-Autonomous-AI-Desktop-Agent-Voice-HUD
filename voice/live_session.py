@@ -392,6 +392,7 @@ class LiveVoiceSession:
         self._turn_tool_called: bool = False
         self._fallback_inflight: bool = False
         self._should_reconnect: bool = False
+        self._ws_send_lock = asyncio.Lock()
 
     def _check_user_meta(self, text: str) -> Optional[SessionOutcome]:
         """Checks user transcript for confirmation, termination, or standby commands."""
@@ -450,7 +451,8 @@ class LiveVoiceSession:
 
         if responses:
             self._last_activity = time.monotonic()
-            await session.send_tool_response(function_responses=responses)
+            async with self._ws_send_lock:
+                await session.send_tool_response(function_responses=responses)
 
     async def _send_mic_loop(self, session: Any) -> None:
         """Streams 16kHz mono PCM audio from the microphone without blocking the capture thread."""
@@ -552,12 +554,13 @@ class LiveVoiceSession:
                 except asyncio.TimeoutError:
                     continue
                 try:
-                    await session.send_realtime_input(
-                        audio=types.Blob(
-                            data=pcm_bytes,
-                            mime_type=f"audio/pcm;rate={_LIVE_INPUT_RATE}",
+                    async with self._ws_send_lock:
+                        await session.send_realtime_input(
+                            audio=types.Blob(
+                                data=pcm_bytes,
+                                mime_type=f"audio/pcm;rate={_LIVE_INPUT_RATE}",
+                            )
                         )
-                    )
                 except Exception as exc:
                     err_s = str(exc).lower()
                     if "1011" in err_s or "internal error" in err_s:
@@ -640,17 +643,18 @@ class LiveVoiceSession:
                     return
                 logger.info("Fast fallback executed for %r -> %s", user_cmd, str(result)[:160])
                 if result and not self.stop_event.is_set() and not self._session_done.is_set():
-                    await session.send_client_content(
-                        turns=types.Content(
-                            role="user",
-                            parts=[
-                                types.Part.from_text(
-                                    text=f"[System Fallback Executed for '{user_cmd}']: {result}. Confirm briefly to Sir Abdullah."
-                                )
-                            ],
-                        ),
-                        turn_complete=True,
-                    )
+                    async with self._ws_send_lock:
+                        await session.send_client_content(
+                            turns=types.Content(
+                                role="user",
+                                parts=[
+                                    types.Part.from_text(
+                                        text=f"[System Fallback Executed for '{user_cmd}']: {result}. Confirm briefly to Sir Abdullah."
+                                    )
+                                ],
+                            ),
+                            turn_complete=True,
+                        )
             except Exception as exc:
                 logger.warning("Fast fallback failed for %r: %s", user_cmd, exc)
             finally:
@@ -685,124 +689,132 @@ class LiveVoiceSession:
             self.window.add_message("jarvis", full_text, tone)
             return full_text
 
-        while not self.stop_event.is_set() and not self._session_done.is_set():
-            received_any = False
-            async for msg in session.receive():
-                received_any = True
-                if self.stop_event.is_set() or self._session_done.is_set():
-                    break
+        try:
+            while not self.stop_event.is_set() and not self._session_done.is_set():
+                received_any = False
+                async for msg in session.receive():
+                    received_any = True
+                    if self.stop_event.is_set() or self._session_done.is_set():
+                        break
 
-                if getattr(msg, "tool_call", None):
-                    outcome = _flush_user()
-                    if outcome:
-                        self._outcome = outcome
+                    if getattr(msg, "tool_call", None):
+                        outcome = _flush_user()
+                        if outcome:
+                            self._outcome = outcome
+                            _drain_queue(self._playback_q)
+                            with self._pcm_ring_lock:
+                                self._pcm_ring.clear()
+                            self._session_done.set()
+                            break
+                        self.window.set_state("thinking")
+                        await self._execute_tool_call(session, msg.tool_call)
+                        continue
+
+                    sc = getattr(msg, "server_content", None)
+                    if not sc:
+                        continue
+
+                    if getattr(sc, "interrupted", False):
                         _drain_queue(self._playback_q)
+                        self._barge_in_gen += 1
                         with self._pcm_ring_lock:
                             self._pcm_ring.clear()
-                        self._session_done.set()
-                        break
-                    self.window.set_state("thinking")
-                    await self._execute_tool_call(session, msg.tool_call)
-                    continue
+                        self._is_model_speaking = False
+                        self._speaking_until = 0.0
+                        _flush_model()
+                        self.window.set_state("listening")
+                        self._last_activity = time.monotonic()
 
-                sc = getattr(msg, "server_content", None)
-                if not sc:
-                    continue
+                    in_tx = getattr(sc, "input_transcription", None)
+                    if in_tx and getattr(in_tx, "text", None):
+                        if not user_buf:
+                            self._turn_tool_called = False
+                        user_buf.append(in_tx.text)
+                        self._last_activity = time.monotonic()
+                        from voice.main import _is_terminate_command
+                        if _is_terminate_command("".join(user_buf)):
+                            _flush_user()
+                            self._outcome = "terminate"
+                            _drain_queue(self._playback_q)
+                            with self._pcm_ring_lock:
+                                self._pcm_ring.clear()
+                            self._session_done.set()
+                            break
 
-                if getattr(sc, "interrupted", False):
-                    _drain_queue(self._playback_q)
-                    self._barge_in_gen += 1
-                    with self._pcm_ring_lock:
-                        self._pcm_ring.clear()
-                    self._is_model_speaking = False
-                    self._speaking_until = 0.0
-                    _flush_model()
-                    self.window.set_state("listening")
-                    self._last_activity = time.monotonic()
+                    out_tx = getattr(sc, "output_transcription", None)
+                    if out_tx and getattr(out_tx, "text", None):
+                        outcome = _flush_user()
+                        if outcome:
+                            self._outcome = outcome
+                            _drain_queue(self._playback_q)
+                            self._session_done.set()
+                            break
+                        model_buf.append(out_tx.text)
+                        self._last_activity = time.monotonic()
 
-                in_tx = getattr(sc, "input_transcription", None)
-                if in_tx and getattr(in_tx, "text", None):
-                    if not user_buf:
+                    model_turn = getattr(sc, "model_turn", None)
+                    if model_turn and getattr(model_turn, "parts", None):
+                        outcome = _flush_user()
+                        if outcome:
+                            self._outcome = outcome
+                            _drain_queue(self._playback_q)
+                            self._session_done.set()
+                            break
+                        for part in model_turn.parts:
+                            inline = getattr(part, "inline_data", None)
+                            data = getattr(inline, "data", None) if inline else None
+                            if data:
+                                raw_audio = bytes(data)
+                                now_rx = time.monotonic()
+                                if not self._turn_rx_logged:
+                                    self._turn_rx_logged = True
+                                    self._first_rx_ts = now_rx
+                                    if self._speech_end_ts > 0:
+                                        logger.info(
+                                            "[Latency] speech_end->first_chunk=%.0fms",
+                                            (now_rx - self._speech_end_ts) * 1000.0,
+                                        )
+                                self._is_model_speaking = True
+                                chunk_sec = len(raw_audio) / float(_LIVE_OUTPUT_RATE * 2)
+                                self._speaking_until = max(self._speaking_until, now_rx + chunk_sec + 0.55)
+                                self.window.set_state("speaking")
+                                self._last_activity = now_rx
+                                try:
+                                    self._playback_q.put_nowait(raw_audio)
+                                except queue.Full:
+                                    _drain_queue(self._playback_q)
+                                    self._playback_q.put_nowait(raw_audio)
+
+                    if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
+                        self._is_model_speaking = False
+                        outcome = _flush_user()
+                        reply_txt = _flush_model()
+                        if outcome:
+                            self._outcome = outcome
+                            self._session_done.set()
+                            break
+                        if (
+                            not self._turn_tool_called
+                            and not self._fallback_inflight
+                            and self._last_user_text
+                            and _needs_agent_fallback(self._last_user_text, reply_txt)
+                        ):
+                            asyncio.create_task(_run_agent_fallback(self._last_user_text))
+                        self._last_user_text = ""
                         self._turn_tool_called = False
-                    user_buf.append(in_tx.text)
-                    self._last_activity = time.monotonic()
-                    from voice.main import _is_terminate_command
-                    if _is_terminate_command("".join(user_buf)):
-                        _flush_user()
-                        self._outcome = "terminate"
-                        _drain_queue(self._playback_q)
-                        with self._pcm_ring_lock:
-                            self._pcm_ring.clear()
-                        self._session_done.set()
-                        break
+                        self.window.set_state("listening")
+                        self._last_activity = time.monotonic()
 
-                out_tx = getattr(sc, "output_transcription", None)
-                if out_tx and getattr(out_tx, "text", None):
-                    outcome = _flush_user()
-                    if outcome:
-                        self._outcome = outcome
-                        _drain_queue(self._playback_q)
-                        self._session_done.set()
-                        break
-                    model_buf.append(out_tx.text)
-                    self._last_activity = time.monotonic()
-
-                model_turn = getattr(sc, "model_turn", None)
-                if model_turn and getattr(model_turn, "parts", None):
-                    outcome = _flush_user()
-                    if outcome:
-                        self._outcome = outcome
-                        _drain_queue(self._playback_q)
-                        self._session_done.set()
-                        break
-                    for part in model_turn.parts:
-                        inline = getattr(part, "inline_data", None)
-                        data = getattr(inline, "data", None) if inline else None
-                        if data:
-                            raw_audio = bytes(data)
-                            now_rx = time.monotonic()
-                            if not self._turn_rx_logged:
-                                self._turn_rx_logged = True
-                                self._first_rx_ts = now_rx
-                                if self._speech_end_ts > 0:
-                                    logger.info(
-                                        "[Latency] speech_end->first_chunk=%.0fms",
-                                        (now_rx - self._speech_end_ts) * 1000.0,
-                                    )
-                            self._is_model_speaking = True
-                            chunk_sec = len(raw_audio) / float(_LIVE_OUTPUT_RATE * 2)
-                            self._speaking_until = max(self._speaking_until, now_rx + chunk_sec + 0.55)
-                            self.window.set_state("speaking")
-                            self._last_activity = now_rx
-                            try:
-                                self._playback_q.put_nowait(raw_audio)
-                            except queue.Full:
-                                _drain_queue(self._playback_q)
-                                self._playback_q.put_nowait(raw_audio)
-
-                if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
-                    self._is_model_speaking = False
-                    outcome = _flush_user()
-                    reply_txt = _flush_model()
-                    if outcome:
-                        self._outcome = outcome
-                        self._session_done.set()
-                        break
-                    if (
-                        not self._turn_tool_called
-                        and not self._fallback_inflight
-                        and self._last_user_text
-                        and _needs_agent_fallback(self._last_user_text, reply_txt)
-                    ):
-                        asyncio.create_task(_run_agent_fallback(self._last_user_text))
-                    self._last_user_text = ""
-                    self._turn_tool_called = False
-                    self.window.set_state("listening")
-                    self._last_activity = time.monotonic()
-
-            if not received_any:
-                # Underlying WebSocket closed cleanly
-                break
+                if not received_any:
+                    # Underlying WebSocket closed cleanly
+                    break
+        except Exception as exc:
+            err_s = str(exc).lower()
+            if "1011" in err_s or "internal error" in err_s:
+                self._should_reconnect = True
+                logger.warning("Transient Live API 1011 in receive loop (%s); reconnecting...", exc)
+            else:
+                logger.warning("Live receive loop ended (%s)", exc)
 
         self._session_done.set()
 
@@ -917,12 +929,13 @@ class LiveVoiceSession:
             try:
                 jpeg_bytes = await asyncio.to_thread(rt.get_latest_jpeg, True)
                 if jpeg_bytes:
-                    await asyncio.wait_for(
-                        session.send_realtime_input(
-                            video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
-                        ),
-                        timeout=3.0,
-                    )
+                    async with self._ws_send_lock:
+                        await asyncio.wait_for(
+                            session.send_realtime_input(
+                                video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
+                            ),
+                            timeout=3.0,
+                        )
             except Exception as exc:
                 logger.debug("Live video frame send skipped: %s", exc)
             await asyncio.sleep(1.0)
@@ -957,34 +970,35 @@ class LiveVoiceSession:
             )
             retrying_this = False
             is_reconnect = False
-            for attempt in range(2):
+            for attempt in range(4):
                 try:
                     async with client.aio.live.connect(model=cand_model, config=live_cfg) as session:
+                        if not is_reconnect:
+                            with contextlib.suppress(Exception):
+                                async with self._ws_send_lock:
+                                    await session.send_client_content(
+                                        turns=types.Content(
+                                            role="user",
+                                            parts=[
+                                                types.Part.from_text(
+                                                    text="[Session Started]: Greet Sir Abdullah briefly with 'At your service, Sir Abdullah.'"
+                                                )
+                                            ],
+                                        ),
+                                        turn_complete=True,
+                                    )
                         tasks = [
                             asyncio.create_task(self._send_mic_loop(session)),
                             asyncio.create_task(self._receive_loop(session, client=client)),
                             asyncio.create_task(self._playback_loop()),
                             asyncio.create_task(self._send_video_loop(session)),
                         ]
-                        if not is_reconnect:
-                            with contextlib.suppress(Exception):
-                                await session.send_client_content(
-                                    turns=types.Content(
-                                        role="user",
-                                        parts=[
-                                            types.Part.from_text(
-                                                text="[Session Started]: Greet Sir Abdullah briefly with 'At your service, Sir Abdullah.'"
-                                            )
-                                        ],
-                                    ),
-                                    turn_complete=True,
-                                )
                         await self._session_done.wait()
                         for t in tasks:
                             t.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):
                             await asyncio.gather(*tasks, return_exceptions=True)
-                    if self._should_reconnect and attempt == 0 and not self.stop_event.is_set():
+                    if self._should_reconnect and attempt < 3 and not self.stop_event.is_set():
                         self._should_reconnect = False
                         is_reconnect = True
                         self._is_model_speaking = False
