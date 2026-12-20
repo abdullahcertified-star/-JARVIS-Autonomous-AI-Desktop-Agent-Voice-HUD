@@ -121,10 +121,13 @@ def _process_and_reply(text: str, window: JarvisWindow, speaker: Speaker) -> boo
 
 
 def _is_terminate_command(text: str) -> bool:
-    clean = re.sub(r"[^a-z\s]", "", text.lower()).strip()
+    raw_low = (text or "").lower().strip()
+    if any(tok in raw_low for tok in ("टर्मिनेट", "ٹرمینیٹ")):
+        return True
+    clean = re.sub(r"[^a-z\s]", "", raw_low).strip()
     terminate_phrases = (
-        "terminate yourself", "terminate jarvis", "shut down yourself",
-        "shutdown yourself", "shutdown jarvis", "shut down jarvis",
+        "terminate yourself", "terminated yourself", "terminate jarvis", "terminated jarvis",
+        "shut down yourself", "shutdown yourself", "shutdown jarvis", "shut down jarvis",
         "exit jarvis", "quit jarvis", "close yourself", "close jarvis",
         "kill yourself", "terminate program", "exit program",
         "close the program", "self destruct", "turn yourself off",
@@ -133,7 +136,7 @@ def _is_terminate_command(text: str) -> bool:
     if any(p in clean for p in terminate_phrases):
         return True
     words = clean.split()
-    if any(w in words for w in ("terminate", "exit", "quit")) and ("yourself" in words or "jarvis" in words or len(words) <= 2):
+    if any(w in words for w in ("terminate", "terminated", "exit", "quit")) and ("yourself" in words or "jarvis" in words or len(words) <= 2):
         return True
     return False
 

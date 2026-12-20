@@ -591,6 +591,13 @@ class LiveVoiceSession:
         if final_text:
             print(f"You: {final_text}")
             self.window.add_message("you", final_text)
+            from voice.main import _is_terminate_command
+            if _is_terminate_command(final_text) and not self._session_done.is_set():
+                self._outcome = "terminate"
+                _drain_queue(self._playback_q)
+                with self._pcm_ring_lock:
+                    self._pcm_ring.clear()
+                self._session_done.set()
 
     async def _receive_loop(self, session: Any, client: Any = None) -> None:
         """Receives audio chunks, transcriptions, barge-in signals, and tool calls."""

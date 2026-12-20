@@ -83,6 +83,16 @@ def test_build_live_tools_is_focused_with_delegator() -> None:
     assert len(tools) < 30
 
 
+def test_is_terminate_command_handles_variants_and_indic_scripts() -> None:
+    from voice.main import _is_terminate_command
+
+    assert _is_terminate_command("terminate yourself")
+    assert _is_terminate_command("service terminated yourself.")
+    assert _is_terminate_command("टर्मिनेट योरसेल्फ")
+    assert _is_terminate_command("ٹرمینیٹ یور سیلف")
+    assert not _is_terminate_command("hello how are you")
+
+
 def test_needs_agent_fallback_detects_missed_actions() -> None:
     assert live_session._needs_agent_fallback("open chrome", "I cannot do that right now.") is True
     assert live_session._needs_agent_fallback("No song is playing.", "Sorry, nothing is playing.") is False
