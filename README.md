@@ -56,6 +56,8 @@ copy .env.example .env
 .venv\Scripts\python -m voice.main
 ```
 
+> **Auto-Setup:** Both `Start_JARVIS.bat` and `python -m voice.main` automatically create `.env` from `.env.example` if missing, open it in Notepad when `GEMINI_API_KEY` is blank/placeholder, and scan your installed applications and drives on startup.
+>
 > **Tip:** Playwright automatically uses your installed **Microsoft Edge** or **Google Chrome** with an isolated persistent profile (`%USERPROFILE%\.jarvis\browser_profile`) — your personal browser settings stay untouched.
 >
 > **DroidCam (optional):** Enable USB Debugging on your phone, open DroidCam, and run `adb forward tcp:4747 tcp:4747`.

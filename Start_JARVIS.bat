@@ -24,13 +24,20 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
+    if exist "requirements-voice.txt" (
+        echo [Setup] Installing voice dependencies...
+        .venv\Scripts\python -m pip install -r requirements-voice.txt
+    )
 )
 
-REM 2. Ensure .env exists and has a real GEMINI_API_KEY
+REM 2. Ensure .env exists and has a real GEMINI_API_KEY (always creates & opens if missing/placeholder)
 if not exist ".env" (
     if exist ".env.example" (
         copy ".env.example" ".env" >nul
         echo [Setup] Created .env from .env.example.
+    ) else (
+        echo GEMINI_API_KEY=YOUR_GEMINI_API_KEY_HERE>".env"
+        echo [Setup] Created blank .env file.
     )
 )
 
@@ -38,16 +45,20 @@ if not exist ".env" (
 if errorlevel 1 (
     echo [ACTION REQUIRED] GEMINI_API_KEY is missing or still a placeholder in .env.
     echo Opening .env in Notepad -- paste your key, press Ctrl+S, and close Notepad to continue...
-    notepad ".env"
+    start /wait notepad ".env"
 )
 
-REM 3. Forward DroidCam ADB USB port if phone is attached (ignore if not connected)
+REM 3. Run quick system app & drive scan before launch
+echo [Scan] Scanning installed applications and drives...
+.venv\Scripts\python -c "from search.app_search import refresh_index; from actions.sys_admin import sys_admin_action; n=refresh_index(); d=sys_admin_action({'operation':'drive_overview'}); print(f'  [scan] {n} apps indexed | {d.get(\"message\",\"\")}')"
+
+REM 4. Forward DroidCam ADB USB port if phone is attached (ignore if not connected)
 where adb >nul 2>nul
 if %errorlevel%==0 (
     adb forward tcp:4747 tcp:4747 >nul 2>nul
 )
 
-REM 4. Launch JARVIS Voice + 3D HUD
+REM 5. Launch JARVIS Voice + 3D HUD
 echo [Launch] Starting J.A.R.V.I.S...
 .venv\Scripts\python -m voice.main
 

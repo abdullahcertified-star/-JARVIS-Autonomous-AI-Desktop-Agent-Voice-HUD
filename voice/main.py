@@ -394,9 +394,40 @@ def _voice_loop(window: JarvisWindow, stop_event: threading.Event) -> None:
             wake_word.close()
 
 
+def _ensure_env_ready() -> None:
+    """Auto-creates .env from .env.example if missing and opens Notepad if GEMINI_API_KEY is unset."""
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from dotenv import load_dotenv
+
+    root = Path(__file__).resolve().parent.parent
+    env_path = root / ".env"
+    example_path = root / ".env.example"
+    if not env_path.exists():
+        if example_path.exists():
+            shutil.copy2(example_path, env_path)
+            print("[Setup] Created .env from .env.example.")
+        else:
+            env_path.write_text("GEMINI_API_KEY=YOUR_GEMINI_API_KEY_HERE\n", encoding="utf-8")
+            print("[Setup] Created .env file.")
+
+    load_dotenv(env_path, override=True)
+    key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not key or "YOUR_GEMINI_API_KEY" in key.upper():
+        print("[ACTION REQUIRED] Add your GEMINI_API_KEY to .env, save (Ctrl+S), and close Notepad...")
+        try:
+            subprocess.run(["notepad.exe", str(env_path)], check=False)
+        except OSError:
+            pass
+        load_dotenv(env_path, override=True)
+
+
 def main() -> None:
     import signal
 
+    _ensure_env_ready()
     stop_event = threading.Event()
     window = JarvisWindow()
     window.on_close(stop_event.set)
