@@ -228,6 +228,96 @@ def search_web(
     return res
 
 
+def youtube_search(
+    query: str,
+    *,
+    new_tab: bool = False,
+    mgr: Optional[BrowserManager] = None,
+) -> dict[str, Any]:
+    q = (query or "").strip()
+    if not q:
+        return _result(False, "youtube_search", "YouTube search query cannot be empty.", error_code="INVALID_INPUT")
+    m = mgr or get_browser_manager()
+    url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}"
+
+    async def _impl(bm: BrowserManager) -> dict[str, Any]:
+        page = await bm.new_tab(url) if new_tab else await bm.ensure_page()
+        if not new_tab:
+            await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        try:
+            await page.locator("ytd-video-renderer a#video-title").first.wait_for(state="visible", timeout=6000)
+        except Exception:
+            pass
+        return _result(
+            True,
+            "youtube_search",
+            f"Searched YouTube for '{q}'.",
+            url=page.url,
+            title=await page.title(),
+            query=q,
+        )
+
+    return _run_op(m, "youtube_search", _impl, timeout=28.0, risk_detail=url)
+
+
+def youtube_play(
+    index: int = 1,
+    query: str = "",
+    *,
+    new_tab: bool = False,
+    mgr: Optional[BrowserManager] = None,
+) -> dict[str, Any]:
+    m = mgr or get_browser_manager()
+    idx = max(1, int(index or 1))
+    q = (query or "").strip()
+
+    async def _impl(bm: BrowserManager) -> dict[str, Any]:
+        if q:
+            url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}"
+            page = await bm.new_tab(url) if new_tab else await bm.ensure_page()
+            if not new_tab:
+                await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        else:
+            page = await bm.ensure_page()
+            if "youtube.com" not in (page.url or "").lower():
+                return _result(
+                    False,
+                    "youtube_play",
+                    "YouTube is not open in the built-in browser. Call youtube_search first or pass query.",
+                    error_code="NOT_ON_YOUTUBE",
+                )
+
+        loc = page.locator("ytd-video-renderer a#video-title")
+        try:
+            await loc.first.wait_for(state="visible", timeout=7000)
+        except Exception:
+            return _result(False, "youtube_play", "No YouTube video results found on the page.", error_code="NO_RESULTS")
+
+        count = await loc.count()
+        if count == 0:
+            return _result(False, "youtube_play", "No YouTube video results found on the page.", error_code="NO_RESULTS")
+        pick = min(idx - 1, count - 1)
+        target_loc = loc.nth(pick)
+        vid_title = (await target_loc.inner_text() or "").strip()
+        await target_loc.scroll_into_view_if_needed(timeout=5000)
+        await target_loc.click(timeout=8000)
+        try:
+            await page.wait_for_url("**/watch?v=*", timeout=6000)
+        except Exception:
+            pass
+        return _result(
+            True,
+            "youtube_play",
+            f"Playing YouTube video #{pick + 1}: {vid_title or 'selected video'}.",
+            url=page.url,
+            title=await page.title(),
+            video_title=vid_title,
+            index=pick + 1,
+        )
+
+    return _run_op(m, "youtube_play", _impl, timeout=30.0)
+
+
 def click_element(
     target: str,
     *,

@@ -66,6 +66,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- When the user asks to run an internet/Wi-Fi speed test (e.g. 'speed test', 'check internet speed'), call speedtest_control(action='run') — it opens Speedtest, clicks Go, waits for completion, and returns exact Ping/Download/Upload results.\n"
     "- When the user says 'open your browser', 'open Playwright browser', or 'apna browser kholo', ALWAYS call run_desktop_task(task='open your browser') to launch JARVIS's built-in Playwright browser.\n"
     "- For ANY browser task inside JARVIS's built-in Playwright browser (opening YouTube/websites, searching inside a page, clicking a result/video like 'second video chala do', typing, scrolling, going back/forward), ALWAYS call browser_automate(...) directly — NEVER claim you searched, clicked, played, or went back without a tool call.\n"
+    "- For YouTube inside JARVIS's built-in Playwright browser: call browser_automate(operation='youtube_search', query='...') to search YouTube, browser_automate(operation='youtube_play', index=2) to play the Nth (e.g. 2nd) video, and browser_automate(operation='go_back') to go back.\n"
     "- If the user asks to terminate, exit, or quit JARVIS itself (e.g. 'terminate yourself'), do NOT call tools or stall; termination is handled immediately.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- When asked to write content into a file (e.g. an Arabic quote, poem, code, or note), write the ACTUAL real content (never a literal placeholder like 'Arabic quote').\n"
@@ -813,10 +814,10 @@ class LiveVoiceSession:
             last_gen = self._barge_in_gen
             jitter_ready = False
             jitter_wait_start = 0.0
-            # ~140ms raw pre-buffer absorbs WebSocket burst jitter, while keeping _pcm_ring <=80ms for live speed changes
-            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.14)
-            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.08)
-            slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.03)  # ~30ms slices
+            # ~160ms raw pre-buffer + 280ms ring capacity prevents WebSocket burst stutter
+            jitter_target_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.16)
+            max_ring_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.28)
+            slice_bytes = int(_LIVE_OUTPUT_RATE * 2 * 0.04)  # ~40ms slices
 
             def _audio_cb(outdata: bytearray, frames: int, _time_info: Any, _status: Any) -> None:
                 need = frames * 2
@@ -895,7 +896,7 @@ class LiveVoiceSession:
                     if not pulled:
                         if jitter_ready and ring_len == 0 and len(raw_pending) == 0 and not self._is_model_speaking:
                             jitter_ready = False
-                        time.sleep(0.01)
+                        time.sleep(0.005)
 
                 # Wait briefly for remaining ring buffer to finish playing on clean shutdown
                 while not self.stop_event.is_set():

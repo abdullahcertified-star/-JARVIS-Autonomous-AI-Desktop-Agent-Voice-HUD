@@ -2213,6 +2213,8 @@ def browser_automate(
     'operation' can be:
       - 'open_url' (uses url, optional new_tab)
       - 'search_web' (uses query, engine='google'|'bing', optional new_tab)
+      - 'youtube_search' (uses query, optional new_tab)
+      - 'youtube_play' (uses index 1-based e.g. 1=first, 2=second; optional query)
       - 'click' (uses target: button/link label or CSS selector; HIGH/CRITICAL clicks ask confirmation)
       - 'type_text' (uses target, text)
       - 'fill_form' (uses fields dict {label_or_selector: value}, optional submit_selector)

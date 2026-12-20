@@ -23,6 +23,21 @@ def browser_auto_action(data: dict[str, Any]) -> dict[str, Any]:
             new_tab=bool(data.get("new_tab", False)),
             mgr=mgr,
         )
+    if op == "youtube_search":
+        return ops.youtube_search(
+            str(data.get("query") or ""),
+            new_tab=bool(data.get("new_tab", False)),
+            mgr=mgr,
+        )
+    if op == "youtube_play":
+        raw_idx = data.get("index", 1)
+        idx = 1 if raw_idx is None or int(raw_idx) < 1 else int(raw_idx)
+        return ops.youtube_play(
+            index=idx,
+            query=str(data.get("query") or ""),
+            new_tab=bool(data.get("new_tab", False)),
+            mgr=mgr,
+        )
     if op == "click":
         return ops.click_element(str(data.get("target") or ""), mgr=mgr)
     if op == "type_text":
