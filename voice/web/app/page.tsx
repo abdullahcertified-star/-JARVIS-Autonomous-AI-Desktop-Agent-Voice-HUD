@@ -31,11 +31,9 @@ export default function Page() {
   const state = useJarvisStore((s) => s.state);
   const muted = useJarvisStore((s) => s.muted);
   const view = useJarvisStore((s) => s.view);
-  const setView = useJarvisStore((s) => s.setView);
   const vision = useJarvisStore((s) => s.vision);
   const [isCompact, setIsCompact] = useState(false);
   const [camExpanded, setCamExpanded] = useState(false);
-  const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [visionOpts, setVisionOpts] = useState({
     camera_enabled: false,
     hand_tracking_enabled: true,
@@ -122,32 +120,7 @@ export default function Page() {
               </div>
             )}
 
-            {!sidePanelOpen && !camExpanded && (
-              <button
-                onClick={() => setSidePanelOpen(true)}
-                title="Open Vision & Controls Side Panel"
-                style={{
-                  position: "absolute",
-                  right: "14px",
-                  top: "14px",
-                  zIndex: 25,
-                  padding: "6px 12px",
-                  borderRadius: "999px",
-                  border: "1px solid rgba(95, 214, 255, 0.45)",
-                  background: "rgba(8, 15, 26, 0.88)",
-                  color: "#9be7ff",
-                  fontSize: "11px",
-                  fontFamily: "monospace",
-                  letterSpacing: "0.08em",
-                  cursor: "pointer",
-                }}
-              >
-                ◂ PANEL
-              </button>
-            )}
-
-            {(sidePanelOpen || camExpanded) && (
-            <aside
+            <div
               style={
                 camExpanded
                   ? {
@@ -164,26 +137,21 @@ export default function Page() {
                     }
                   : {
                       position: "absolute",
-                      right: "14px",
-                      top: "14px",
-                      bottom: "14px",
-                      width: isCompact ? "240px" : "296px",
-                      background: "rgba(8, 15, 26, 0.88)",
-                      border: "1px solid rgba(95, 214, 255, 0.3)",
-                      borderRadius: "14px",
-                      padding: "12px",
-                      backdropFilter: "blur(12px)",
+                      right: "18px",
+                      bottom: "18px",
+                      width: "268px",
+                      background: "rgba(8, 15, 26, 0.85)",
+                      border: "1px solid rgba(95, 214, 255, 0.28)",
+                      borderRadius: "12px",
+                      padding: "10px",
+                      backdropFilter: "blur(10px)",
                       zIndex: 20,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "10px",
-                      overflowY: "auto",
                     }
               }
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-                <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#9be7ff", letterSpacing: "0.08em", fontWeight: 700 }}>
-                  VISION & GESTURES
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", gap: "6px" }}>
+                <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#9be7ff", letterSpacing: "0.08em" }}>
+                  VISION CAM
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                   <button
@@ -206,24 +174,6 @@ export default function Page() {
                   >
                     {camExpanded ? "⤡" : "⤢"}
                   </button>
-                  {!camExpanded && (
-                    <button
-                      onClick={() => setSidePanelOpen(false)}
-                      title="Collapse Side Panel"
-                      style={{
-                        fontSize: "11px",
-                        fontFamily: "monospace",
-                        padding: "2px 7px",
-                        borderRadius: "6px",
-                        border: "1px solid rgba(95,214,255,0.3)",
-                        background: "rgba(15, 23, 42, 0.7)",
-                        color: "#9be7ff",
-                        cursor: "pointer",
-                      }}
-                    >
-                      ▸
-                    </button>
-                  )}
                   <button
                     onClick={() => toggleVisionOpt("camera_enabled")}
                     style={{
@@ -248,72 +198,36 @@ export default function Page() {
                   alt="JARVIS Camera"
                   style={{
                     width: "100%",
-                    height: camExpanded ? "calc(100% - 170px)" : "156px",
+                    height: camExpanded ? "calc(100% - 76px)" : "140px",
                     flex: camExpanded ? 1 : undefined,
                     objectFit: "contain",
                     background: "#040810",
                     borderRadius: "8px",
+                    marginBottom: "8px",
                   }}
                 />
               ) : (
                 <div
                   style={{
                     width: "100%",
-                    height: camExpanded ? "calc(100% - 170px)" : "112px",
+                    height: camExpanded ? "calc(100% - 76px)" : "90px",
                     flex: camExpanded ? 1 : undefined,
                     borderRadius: "8px",
                     background: "rgba(4, 9, 16, 0.8)",
-                    border: "1px dashed rgba(95, 214, 255, 0.22)",
+                    border: "1px dashed rgba(95, 214, 255, 0.2)",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
                     color: "#64748b",
                     fontSize: "11px",
                     fontFamily: "monospace",
-                    textAlign: "center",
-                    padding: "8px",
+                    marginBottom: "8px",
                   }}
                 >
-                  Enable CAM ON to view live hand gestures & tracking
+                  {visionOpts.camera_enabled ? "Connecting camera..." : "Camera Off"}
                 </div>
               )}
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: "6px",
-                  padding: "8px",
-                  borderRadius: "8px",
-                  background: "rgba(4, 10, 20, 0.72)",
-                  border: "1px solid rgba(95, 214, 255, 0.18)",
-                  fontFamily: "monospace",
-                  fontSize: "10px",
-                }}
-              >
-                <div>
-                  <div style={{ color: "#64748b" }}>HAND GESTURE</div>
-                  <div style={{ color: "#7dffcc", fontWeight: 700 }}>{vision.gesture || "NONE"}</div>
-                </div>
-                <div>
-                  <div style={{ color: "#64748b" }}>MOVEMENT</div>
-                  <div style={{ color: "#9be7ff", fontWeight: 700 }}>{vision.movement || "STILL"}</div>
-                </div>
-                <div>
-                  <div style={{ color: "#64748b" }}>GAZE / EXPR</div>
-                  <div style={{ color: "#cbd5e1" }}>{vision.gaze} · {vision.expression}</div>
-                </div>
-                <div>
-                  <div style={{ color: "#64748b" }}>STATUS</div>
-                  <div style={{ color: "#9be7ff" }}>
-                    {vision.camera_active ? "TRACKING LIVE" : "STANDBY"}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ fontSize: "10px", fontFamily: "monospace", color: "#64748b", letterSpacing: "0.08em" }}>
-                TRACKING CONTROLS
-              </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
                 {(
                   [
@@ -328,10 +242,10 @@ export default function Page() {
                     key={k}
                     onClick={() => toggleVisionOpt(k)}
                     style={{
-                      flex: "1 1 46%",
+                      flex: "1 1 45%",
                       fontSize: "10px",
                       fontFamily: "monospace",
-                      padding: "5px 6px",
+                      padding: "4px 6px",
                       borderRadius: "6px",
                       border: `1px solid ${visionOpts[k] ? "rgba(95,214,255,0.5)" : "rgba(148,163,184,0.25)"}`,
                       background: visionOpts[k] ? "rgba(95, 214, 255, 0.16)" : "rgba(15, 23, 42, 0.6)",
@@ -343,44 +257,7 @@ export default function Page() {
                   </button>
                 ))}
               </div>
-
-              {!camExpanded && (
-                <>
-                  <div style={{ fontSize: "10px", fontFamily: "monospace", color: "#64748b", letterSpacing: "0.08em", marginTop: "2px" }}>
-                    HUD MODES
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
-                    {(
-                      [
-                        ["airdraw", "✏ AIR DRAW"],
-                        ["argame", "🎮 AR GAME"],
-                        ["chat", "💬 TERMINAL"],
-                        ["dashboard", "▦ DASHBOARD"],
-                      ] as const
-                    ).map(([v, label]) => (
-                      <button
-                        key={v}
-                        onClick={() => setView(v)}
-                        style={{
-                          flex: "1 1 46%",
-                          fontSize: "10px",
-                          fontFamily: "monospace",
-                          padding: "5px 6px",
-                          borderRadius: "6px",
-                          border: "1px solid rgba(95, 214, 255, 0.28)",
-                          background: "rgba(15, 23, 42, 0.72)",
-                          color: "#9be7ff",
-                          cursor: "pointer",
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </aside>
-            )}
+            </div>
           </div>
         )}
         {view === "chat" && <ChatPanel />}
