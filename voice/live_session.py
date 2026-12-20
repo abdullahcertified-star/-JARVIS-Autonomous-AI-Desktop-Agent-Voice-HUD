@@ -921,25 +921,46 @@ class LiveVoiceSession:
         await asyncio.to_thread(_play)
 
     async def _send_video_loop(self, session: Any) -> None:
-        """Streams 1 FPS JPEG frames from VisionRuntime to Gemini Live when enabled."""
+        """Streams lightweight JPEG frames (0.5 FPS) without ever starving mic audio."""
+        def _shrink_jpeg(raw: bytes) -> bytes:
+            if len(raw) <= 24000:
+                return raw
+            try:
+                import cv2
+
+                arr = np.frombuffer(raw, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is None:
+                    return raw
+                small = cv2.resize(img, (320, 180))
+                ok, buf = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 45])
+                return buf.tobytes() if ok else raw
+            except Exception:
+                return raw
+
         while not self.stop_event.is_set() and not self._session_done.is_set():
             rt = self.vision_runtime or getattr(self.window, "vision_runtime", None)
             if rt is None or not getattr(rt, "camera_enabled", True):
                 await asyncio.sleep(0.5)
                 continue
+            # Never compete with active mic audio or model speech playback
+            if self._is_model_speaking or not self._audio_tx_q.empty():
+                await asyncio.sleep(0.4)
+                continue
             try:
                 jpeg_bytes = await asyncio.to_thread(rt.get_latest_jpeg, True)
                 if jpeg_bytes:
+                    jpeg_bytes = await asyncio.to_thread(_shrink_jpeg, jpeg_bytes)
                     async with self._ws_send_lock:
                         await asyncio.wait_for(
                             session.send_realtime_input(
                                 video=types.Blob(data=jpeg_bytes, mime_type="image/jpeg")
                             ),
-                            timeout=3.0,
+                            timeout=0.8,
                         )
             except Exception as exc:
                 logger.debug("Live video frame send skipped: %s", exc)
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.0)
 
     async def run(self) -> SessionOutcome:
         """Connects to Gemini Live API and runs the full-duplex voice session."""

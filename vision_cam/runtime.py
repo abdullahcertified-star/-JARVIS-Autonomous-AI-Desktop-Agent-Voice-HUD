@@ -173,7 +173,7 @@ class VisionRuntime:
         """Runs MediaPipe hand/face analysis & fusion (30 FPS when hand-only, 20 FPS with face)."""
         last_ts = 0.0
         while not self._stop_event.is_set():
-            target_fps = 30.0 if not self.face_tracking_enabled else float(max(1, min(max(config.CAMERA_FPS, 20), 20)))
+            target_fps = 20.0 if not self.face_tracking_enabled else float(max(1, min(config.CAMERA_FPS, 15)))
             interval = 1.0 / target_fps
             t0 = time.monotonic()
             if not self.camera_enabled:
@@ -189,8 +189,8 @@ class VisionRuntime:
                         import cv2
 
                         ai_frame = (
-                            cv2.resize(frame, (640, 360))
-                            if frame.shape[1] > 640 and hasattr(cv2, "resize")
+                            cv2.resize(frame, (480, 270))
+                            if frame.shape[1] > 480 and hasattr(cv2, "resize")
                             else frame
                         )
                         if self.hand_tracking_enabled:
@@ -205,7 +205,12 @@ class VisionRuntime:
 
                         self.fusion.update(g_ev, f_ev, now=ts)
                         if self.gesture_actions_enabled:
-                            self.fusion.handle_standalone_gesture(g_ev, window=self.window, now=ts)
+                            threading.Thread(
+                                target=self.fusion.handle_standalone_gesture,
+                                args=(g_ev,),
+                                kwargs={"window": self.window, "now": ts},
+                                daemon=True,
+                            ).start()
 
                         with self._overlay_lock:
                             self._cached_overlay = (g_ev, hands, face_lms)
@@ -272,10 +277,10 @@ class VisionRuntime:
 
                         if self.preview_hd:
                             base_img = frame
-                            jpeg_q = 80
+                            jpeg_q = 75
                         else:
                             base_img = cv2.resize(frame, (480, 270))
-                            jpeg_q = 72
+                            jpeg_q = 65
 
                         if self.show_tracing and self.hand_tracking_enabled and g_ev is not None:
                             vis = draw_gesture_overlay(base_img, g_ev, hands)
