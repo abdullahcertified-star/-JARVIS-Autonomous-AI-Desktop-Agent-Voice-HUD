@@ -170,10 +170,13 @@ class VisionRuntime:
         return scan_room_frame(frame)
 
     def _analysis_loop(self) -> None:
-        """Runs MediaPipe hand/face analysis & fusion (30 FPS when hand-only, 20 FPS with face)."""
+        """Runs MediaPipe hand/face analysis with adaptive pacing so slower CPUs stay responsive."""
         last_ts = 0.0
+        cycle = 0
+        last_f_ev = FaceEyeEvent()
+        last_face_lms: list[Any] = []
         while not self._stop_event.is_set():
-            target_fps = 30.0 if not self.face_tracking_enabled else float(max(1, min(max(config.CAMERA_FPS, 20), 20)))
+            target_fps = float(max(6, min(config.CAMERA_FPS, 15)))
             interval = 1.0 / target_fps
             t0 = time.monotonic()
             if not self.camera_enabled:
@@ -185,12 +188,13 @@ class VisionRuntime:
                 ts, frame = item
                 if ts != last_ts:
                     last_ts = ts
+                    cycle += 1
                     try:
                         import cv2
 
                         ai_frame = (
-                            cv2.resize(frame, (640, 360))
-                            if frame.shape[1] > 640 and hasattr(cv2, "resize")
+                            cv2.resize(frame, (426, 240))
+                            if frame.shape[1] > 426 and hasattr(cv2, "resize")
                             else frame
                         )
                         if self.hand_tracking_enabled:
@@ -198,10 +202,15 @@ class VisionRuntime:
                         else:
                             g_ev, hands = GestureEvent(timestamp=ts), []
 
-                        if self.face_tracking_enabled:
-                            f_ev, face_lms = self.face_analyzer.analyze(ai_frame, now=ts, return_landmarks=True)
-                        else:
-                            f_ev, face_lms = FaceEyeEvent(timestamp=ts), []
+                        # FaceLandmarker is ~2x heavier than HandLandmarker; run every 2nd cycle
+                        # when hand tracking is also enabled so hands stay snappy on slower CPUs.
+                        run_face = self.face_tracking_enabled and (not self.hand_tracking_enabled or (cycle % 2 == 0))
+                        if run_face:
+                            last_f_ev, last_face_lms = self.face_analyzer.analyze(ai_frame, now=ts, return_landmarks=True)
+                        elif not self.face_tracking_enabled:
+                            last_f_ev, last_face_lms = FaceEyeEvent(timestamp=ts), []
+
+                        f_ev, face_lms = last_f_ev, last_face_lms
 
                         self.fusion.update(g_ev, f_ev, now=ts)
                         if self.gesture_actions_enabled:
@@ -250,15 +259,16 @@ class VisionRuntime:
                     except Exception as exc:
                         logger.debug("VisionRuntime analysis error: %s", exc)
 
-            remaining = interval - (time.monotonic() - t0)
-            if remaining > 0:
-                self._stop_event.wait(remaining)
+            elapsed = time.monotonic() - t0
+            # Always yield briefly (>=15ms) so audio/UI threads never starve on slower CPUs
+            remaining = max(0.015, interval - elapsed)
+            self._stop_event.wait(remaining)
 
     def _loop(self) -> None:
-        """Encodes live camera preview frames at up to 30 FPS with cached AI overlays."""
+        """Encodes live camera preview frames with cached AI overlays at balanced CPU cost."""
         import cv2
 
-        interval = 1.0 / 30.0
+        interval = 1.0 / 20.0
         last_ts = 0.0
         while not self._stop_event.is_set():
             t0 = time.monotonic()
@@ -277,10 +287,10 @@ class VisionRuntime:
 
                         if self.preview_hd:
                             base_img = frame
-                            jpeg_q = 80
+                            jpeg_q = 72
                         else:
                             base_img = cv2.resize(frame, (480, 270))
-                            jpeg_q = 72
+                            jpeg_q = 65
 
                         if self.show_tracing and self.hand_tracking_enabled and g_ev is not None:
                             vis = draw_gesture_overlay(base_img, g_ev, hands)
