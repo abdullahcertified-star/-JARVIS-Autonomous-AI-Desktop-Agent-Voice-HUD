@@ -56,6 +56,8 @@ copy .env.example .env
 .venv\Scripts\python -m voice.main
 ```
 
+> **Prerequisites for a fresh PC:** Python 3.10+ (add to PATH) and **Node.js 20+** (used once by `Start_JARVIS.bat` to build the 3D HUD into `voice/web/out/`).
+>
 > **Auto-Setup:** Both `Start_JARVIS.bat` and `python -m voice.main` automatically create `.env` from `.env.example` if missing, open it in Notepad when `GEMINI_API_KEY` is blank/placeholder, and scan your installed applications and drives on startup.
 >
 > **Tip:** Playwright automatically uses your installed **Microsoft Edge** or **Google Chrome** with an isolated persistent profile (`%USERPROFILE%\.jarvis\browser_profile`) — your personal browser settings stay untouched.

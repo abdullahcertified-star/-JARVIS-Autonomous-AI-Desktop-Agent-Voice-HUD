@@ -25,8 +25,27 @@ if not exist ".venv\Scripts\python.exe" (
         exit /b 1
     )
     if exist "requirements-voice.txt" (
-        echo [Setup] Installing voice dependencies...
+        echo [Setup] Installing voice and 3D HUD dependencies...
         .venv\Scripts\python -m pip install -r requirements-voice.txt
+        if errorlevel 1 (
+            echo [ERROR] Failed to install voice dependencies.
+            pause
+            exit /b 1
+        )
+    )
+)
+
+REM 1b. Build 3D Voice HUD static export on first run if voice\web\out is missing
+if not exist "voice\web\out\index.html" (
+    where npm >nul 2>nul
+    if %errorlevel%==0 (
+        echo [Setup] Building 3D Voice HUD ^(first run only^)...
+        pushd voice\web
+        call npm install --no-audit --no-fund
+        call npm run build
+        popd
+    ) else (
+        echo [WARN] voice\web\out missing and Node.js/npm not found. Install Node.js 20+ and run: cd voice\web ^&^& npm install ^&^& npm run build
     )
 )
 
