@@ -2,7 +2,7 @@
 numpy>=1.26.0
 sounddevice>=0.5.0
 soundfile>=0.12.1
-google-genai>=1.0.0
+google-genai>=2.0.0
 websockets>=14.0
 edge-tts>=7.0.0
 pywebview>=6.0.0

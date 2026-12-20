@@ -1073,6 +1073,9 @@ Stand by for Sir Abdullah's command.
 # Models ordered by speed, capability, and quota availability (flash-lite models provide fast zero-wait responses)
 FALLBACK_MODELS = [
     "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
     "gemini-flash-latest",
@@ -2859,8 +2862,8 @@ class JarvisAgent:
             raise RuntimeError(
                 "GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY to your .env file."
             )
-        self.model_name = model or config.JARVIS_GEMINI_MODEL or "gemini-2.5-flash"
-        self._client = genai.Client(api_key=self.api_key)
+        self.model_name = model or config.JARVIS_GEMINI_MODEL or "gemini-flash-lite-latest"
+        self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(api_version="v1beta"))
         self._chat = None
         self._chat_lock = threading.Lock()
         self._init_chat()

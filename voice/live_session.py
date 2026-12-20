@@ -884,47 +884,82 @@ class LiveVoiceSession:
         if not config.GEMINI_API_KEY:
             return "fallback"
 
-        client = genai.Client(api_key=config.GEMINI_API_KEY)
         model_name = getattr(config, "LIVE_API_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025")
         live_cfg = build_live_config()
+        candidates: list[tuple[str, Optional[str]]] = []
+        for pair in (
+            (model_name, "v1beta"),
+            (model_name, None),
+            ("gemini-3.8-live", "v1beta"),
+            ("gemini-3.1-flash-live-preview", "v1beta"),
+            ("gemini-2.5-flash-native-audio-latest", "v1beta"),
+            ("gemini-2.5-flash-native-audio-preview-12-2025", "v1beta"),
+            ("gemini-2.5-flash-native-audio-preview-09-2025", "v1beta"),
+            (model_name, "v1alpha"),
+        ):
+            if pair not in candidates:
+                candidates.append(pair)
 
         self.window.set_state("listening")
-        for attempt in range(2):
-            try:
-                async with client.aio.live.connect(model=model_name, config=live_cfg) as session:
-                    tasks = [
-                        asyncio.create_task(self._send_mic_loop(session)),
-                        asyncio.create_task(self._receive_loop(session, client=client)),
-                        asyncio.create_task(self._playback_loop()),
-                        asyncio.create_task(self._send_video_loop(session)),
-                    ]
-                    await self._session_done.wait()
-                    for t in tasks:
-                        t.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                if self._should_reconnect and attempt == 0 and not self.stop_event.is_set():
-                    self._should_reconnect = False
-                    self._is_model_speaking = False
-                    self._speaking_until = 0.0
-                    _drain_queue(self._playback_q)
-                    while not self._audio_tx_q.empty():
-                        try:
-                            self._audio_tx_q.get_nowait()
-                        except asyncio.QueueEmpty:
-                            break
-                    self._session_done.clear()
-                    await asyncio.sleep(0.3)
-                    continue
+        for cand_model, api_ver in candidates:
+            client = (
+                genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(api_version=api_ver))
+                if api_ver
+                else genai.Client(api_key=config.GEMINI_API_KEY)
+            )
+            retrying_this = False
+            for attempt in range(2):
+                try:
+                    async with client.aio.live.connect(model=cand_model, config=live_cfg) as session:
+                        tasks = [
+                            asyncio.create_task(self._send_mic_loop(session)),
+                            asyncio.create_task(self._receive_loop(session, client=client)),
+                            asyncio.create_task(self._playback_loop()),
+                            asyncio.create_task(self._send_video_loop(session)),
+                        ]
+                        await self._session_done.wait()
+                        for t in tasks:
+                            t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                    if self._should_reconnect and attempt == 0 and not self.stop_event.is_set():
+                        self._should_reconnect = False
+                        self._is_model_speaking = False
+                        self._speaking_until = 0.0
+                        _drain_queue(self._playback_q)
+                        while not self._audio_tx_q.empty():
+                            try:
+                                self._audio_tx_q.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                        self._session_done.clear()
+                        await asyncio.sleep(0.3)
+                        continue
+                    retrying_this = False
+                    break
+                except Exception as exc:
+                    err_s = str(exc).lower()
+                    if attempt == 0 and not self.stop_event.is_set() and "handshake" in err_s:
+                        logger.warning("Gemini Live handshake timed out; retrying once...")
+                        self._session_done.clear()
+                        await asyncio.sleep(0.4)
+                        continue
+                    if "404" in err_s or "not found" in err_s:
+                        logger.warning(
+                            "Gemini Live 404 for model=%s api_version=%s (%s); trying next fallback...",
+                            cand_model,
+                            api_ver or "default",
+                            exc,
+                        )
+                        retrying_this = True
+                        break
+                    logger.warning("Gemini Live API session failed (model=%s, %s); falling back to local pipeline.", cand_model, exc)
+                    return "fallback"
+            if not retrying_this:
                 break
-            except Exception as exc:
-                if attempt == 0 and not self.stop_event.is_set() and "handshake" in str(exc).lower():
-                    logger.warning("Gemini Live handshake timed out; retrying once...")
-                    self._session_done.clear()
-                    await asyncio.sleep(0.4)
-                    continue
-                logger.warning("Gemini Live API session failed (%s); falling back to local pipeline.", exc)
-                return "fallback"
+        else:
+            logger.warning("Gemini Live API returned 404 for all model/version candidates; falling back to local pipeline.")
+            return "fallback"
 
         if self.stop_event.is_set():
             raise StopRequested
