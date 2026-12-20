@@ -65,6 +65,7 @@ _LIVE_SYSTEM_INSTRUCTION = (
     "- To click a visible button, link, or tab by name (e.g. 'GO', 'Play', 'Sign in', 'Search'), call click_ui_element(label) first (works locally without quota) instead of guessing Tab/Enter.\n"
     "- When the user asks to run an internet/Wi-Fi speed test (e.g. 'speed test', 'check internet speed'), call speedtest_control(action='run') — it opens Speedtest, clicks Go, waits for completion, and returns exact Ping/Download/Upload results.\n"
     "- When the user says 'open your browser', 'open Playwright browser', or 'apna browser kholo', ALWAYS call run_desktop_task(task='open your browser') to launch JARVIS's built-in Playwright browser.\n"
+    "- For ANY browser task inside JARVIS's built-in Playwright browser (opening YouTube/websites, searching inside a page, clicking a result/video like 'second video chala do', typing, scrolling, going back/forward), ALWAYS call browser_automate(...) directly — NEVER claim you searched, clicked, played, or went back without a tool call.\n"
     "- If the user asks to terminate, exit, or quit JARVIS itself (e.g. 'terminate yourself'), do NOT call tools or stall; termination is handled immediately.\n"
     "- For any Windows action without a dedicated tool (files, notes, network, clipboard, keyboard/mouse, shortcuts, workflows), call run_desktop_task(task).\n"
     "- When asked to write content into a file (e.g. an Arabic quote, poem, code, or note), write the ACTUAL real content (never a literal placeholder like 'Arabic quote').\n"
@@ -143,7 +144,7 @@ _CORE_LIVE_TOOL_NAMES = {
     "manage_desktop_window",
     "list_open_windows",
     "control_named_window",
-    "arrange_window_layout",
+    "browser_automate",
     "browser_tab_control",
     "click_ui_element",
     "operate_screen",
@@ -161,15 +162,22 @@ _CORE_LIVE_TOOL_NAMES = {
 }
 
 _ACTION_HINT_WORDS = (
-    "open", "close", "khol", "band", "launch", "start", "run", "play", "pause",
+    "open", "close", "khol", "kholo", "band", "launch", "start", "run", "play", "chala", "pause",
     "volume", "brightness", "screenshot", "timer", "shutdown", "restart", "drive",
-    "terminal", "cmd", "powershell", "file", "folder", "delete", "create", "note",
-    "wifi", "ping", "ip", "weather", "search", "youtube", "google", "click", "type",
+    "terminal", "cmd", "powershell", "file", "folder", "delete", "create", "banao", "note",
+    "wifi", "ping", "ip", "weather", "search", "youtube", "google", "click", "type", "scroll",
+    "back", "forward", "refresh", "tab", "video", "browser",
 )
 
 _REFUSAL_HINTS = (
     "cannot", "can't", "unable", "sorry", "maaf", "nahi kar", "nahi ho",
     "not able", "don't have access", "do not have access", "failed",
+)
+
+_UNBACKED_CLAIM_HINTS = (
+    "kar raha", "ho gaya", "ho chuka", "aa gaya", "ja raha", "open kar", "search kar",
+    "play kar", "play ho", "screen par", "opening", "searching", "playing", "navigating",
+    "going back", "went back", "opened", "clicked", "played",
 )
 
 
@@ -182,16 +190,19 @@ def run_desktop_task(task: str) -> str:
 
 
 def _needs_agent_fallback(user_text: str, model_text: str) -> bool:
-    """Returns True if an actionable user command was missed or refused without a tool call."""
+    """Returns True if an actionable user command was missed, refused, or hallucinated without a tool call."""
     u = user_text.lower().strip()
     if not u:
+        return False
+    if u in ("hello", "hello jarvis", "hi jarvis", "hey jarvis", "jarvis"):
         return False
     if agent.check_fast_path(user_text) is not None:
         return True
     has_action = bool(re.search(r"\b(?:" + "|".join(_ACTION_HINT_WORDS) + r")\b", u))
     m = model_text.lower()
     has_refusal = any(r in m for r in _REFUSAL_HINTS)
-    return has_action and has_refusal
+    has_unbacked_claim = any(c in m for c in _UNBACKED_CLAIM_HINTS)
+    return has_action and (has_refusal or has_unbacked_claim)
 
 
 def build_live_tools() -> list[Any]:

@@ -80,6 +80,7 @@ def test_build_live_tools_is_focused_with_delegator() -> None:
     assert "run_desktop_task" in names
     assert "open_app" in names
     assert "speedtest_control" in names
+    assert "browser_automate" in names
     assert len(tools) < 30
 
 
@@ -109,6 +110,22 @@ def test_open_your_browser_fast_path_triggers_playwright(monkeypatch) -> None:
 
     assert agent.check_fast_path("apna browser kholo") == "Positive sir, built-in browser opened."
     assert agent.check_fast_path("open playwright browser") == "Positive sir, built-in browser opened."
+
+
+def test_needs_agent_fallback_catches_hallucinated_browser_claims() -> None:
+    assert not live_session._needs_agent_fallback("Hello Jarvis", "Jee Sir, kya hukum hai?")
+    assert live_session._needs_agent_fallback(
+        "youtube open karo aur cicada 3301 search karo",
+        "Jee Sir, YouTube open kar raha hoon aur Cicada 3301 search kar raha hoon.",
+    )
+    assert live_session._needs_agent_fallback(
+        "second number wali video chala do",
+        "Second video play ho chuka hai.",
+    )
+    assert live_session._needs_agent_fallback(
+        "back jao",
+        "Jee Sir, main previous tab par aa gaya hoon.",
+    )
 
 
 def test_needs_agent_fallback_detects_missed_actions() -> None:
